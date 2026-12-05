@@ -16,6 +16,7 @@ enum PurchaseRequestStatus: string
 {
     case Draft = 'draft';
     case Submitted = 'submitted';
+    case RevisionRequested = 'revision_requested';
     case Approved = 'approved';
     case Rejected = 'rejected';
     case PartiallyOrdered = 'partially_ordered';
@@ -28,6 +29,7 @@ enum PurchaseRequestStatus: string
         return match ($this) {
             self::Draft => 'Draft',
             self::Submitted => 'Diajukan',
+            self::RevisionRequested => 'Perlu Revisi',
             self::Approved => 'Disetujui',
             self::Rejected => 'Ditolak',
             self::PartiallyOrdered => 'Dipesan Sebagian',
@@ -39,12 +41,12 @@ enum PurchaseRequestStatus: string
 
     public function isEditable(): bool
     {
-        return $this === self::Draft;
+        return in_array($this, [self::Draft, self::RevisionRequested], true);
     }
 
     public function canSubmit(): bool
     {
-        return $this === self::Draft;
+        return in_array($this, [self::Draft, self::RevisionRequested], true);
     }
 
     /** Persetujuan dan penolakan hanya untuk PR yang sudah diajukan. */
@@ -62,7 +64,7 @@ enum PurchaseRequestStatus: string
     /** Pembatalan hanya sebelum ada qty yang dipesan (service memeriksa ordered = 0). */
     public function canBeCancelled(): bool
     {
-        return in_array($this, [self::Draft, self::Submitted, self::Approved], true);
+        return in_array($this, [self::Draft, self::Submitted, self::RevisionRequested, self::Approved], true);
     }
 
     /** Tutup manual PR yang sisanya tidak akan dipesan. */

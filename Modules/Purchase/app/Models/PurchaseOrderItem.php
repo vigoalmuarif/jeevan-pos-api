@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Modules\Core\Abstracts\BaseModel;
 use Modules\Core\Traits\BelongsToMerchant;
+use Modules\ExtPurchaseRequest\Models\PurchaseRequestOrderLink;
 use Modules\Product\Models\ProductVariant;
 use Modules\Product\Models\Unit;
 use Modules\Purchase\Enums\DiscountType;

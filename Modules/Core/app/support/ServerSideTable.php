@@ -13,9 +13,12 @@ class ServerSideTable
 {
     public static function paginate(Builder $query, DataTableConfig $config, Request $request): LengthAwarePaginator
     {
-        $perPage = min(
-            (int) $request->integer('per_page', $config->defaultPerPage),
-            $config->maxPerPage
+        $perPage = max(
+            1,
+            min(
+                (int) $request->integer('per_page', $config->defaultPerPage),
+                $config->maxPerPage
+            )
         );
 
         $filters = $config->allowedFilters;

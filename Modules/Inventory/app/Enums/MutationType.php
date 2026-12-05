@@ -13,6 +13,8 @@ enum MutationType: string
     case SalesVoid = 'sales_void';
     case SalesReturn = 'sales_return';
     case SalesReturnVoid = 'sales_return_void';
+    case RecipeOut = 'recipe_out';
+    case RecipeVoid = 'recipe_void';
 
     public function label(): string
     {
@@ -25,6 +27,8 @@ enum MutationType: string
             self::SalesVoid => 'Pembatalan Penjualan POS',
             self::SalesReturn => 'Retur Penjualan',
             self::SalesReturnVoid => 'Pembatalan Retur Penjualan',
+            self::RecipeOut => 'Pemakaian Bahan Resep POS',
+            self::RecipeVoid => 'Pengembalian Bahan Resep Void',
         };
     }
 }

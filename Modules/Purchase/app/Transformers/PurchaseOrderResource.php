@@ -11,6 +11,7 @@ class PurchaseOrderResource extends JsonResource
 {
     public function toArray(Request $request): array
     {
+        $merchantId = (int) $this->merchant_id;
         $poItemIds = collect($this->items ?? [])->pluck('id')->filter()->all();
 
         // Hitung kuantitas retur per baris item PO yang sudah diposting
@@ -19,6 +20,9 @@ class PurchaseOrderResource extends JsonResource
             : DB::table('purchase_return_items as pri')
                 ->join('purchase_returns as pr', 'pr.id', '=', 'pri.purchase_return_id')
                 ->join('goods_receipt_items as gri', 'gri.id', '=', 'pri.goods_receipt_item_id')
+                ->where('pr.merchant_id', $merchantId)
+                ->where('pri.merchant_id', $merchantId)
+                ->where('gri.merchant_id', $merchantId)
                 ->whereIn('gri.purchase_order_item_id', $poItemIds)
                 ->where('pr.status', DocumentStatus::Posted->value)
                 ->whereNull('pr.deleted_at')
@@ -31,6 +35,7 @@ class PurchaseOrderResource extends JsonResource
         $receiptReturns = empty($receiptIds)
             ? collect()
             : DB::table('purchase_returns')
+                ->where('merchant_id', $merchantId)
                 ->whereIn('goods_receipt_id', $receiptIds)
                 ->where('status', DocumentStatus::Posted->value)
                 ->whereNull('deleted_at')
@@ -61,9 +66,21 @@ class PurchaseOrderResource extends JsonResource
             'tax_amount' => $this->tax_amount,
             'grand_total' => $this->grand_total,
             'notes' => $this->notes,
+            'submitted_at' => $this->submitted_at?->toISOString(),
+            'submitted_by_name' => $this->submitter?->name,
             'approved_at' => $this->approved_at?->toISOString(),
+            'approved_by_name' => $this->approver?->name,
+            'rejected_at' => $this->rejected_at?->toISOString(),
+            'rejected_by_name' => $this->rejecter?->name,
+            'reject_reason' => $this->reject_reason,
+            'revision_notes' => $this->revision_notes,
             'cancelled_at' => $this->cancelled_at?->toISOString(),
+            'cancelled_by_name' => $this->canceller?->name,
             'cancel_reason' => $this->cancel_reason,
+            ...app(\Modules\Purchase\Services\PurchaseApprovalService::class)
+                ->getDocumentApprovalSummary(\Modules\Purchase\Models\PurchaseApprovalRule::DOC_PURCHASE_ORDER, (int) $this->id),
+            'created_by_name' => $this->creator?->name,
+            'updated_by_name' => $this->updater?->name,
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),
             'has_returns' => $returnedQuantities->isNotEmpty(),
@@ -85,13 +102,23 @@ class PurchaseOrderResource extends JsonResource
                     : $rem;
 
                 $retRow = $returnedQuantities->get($item->id);
-                $returnedUnitQty = (float) ($retRow->total_returned_unit ?? 0);
-                $returnedBaseQty = (float) ($retRow->total_returned_base ?? 0);
-                $receivedBaseQty = (float) $item->received_base_quantity;
-                $netReceivedBaseQty = max(0, $receivedBaseQty - $returnedBaseQty);
-                $netReceivedUnitQty = bccomp((string) $item->conversion_rate, '0', 6) > 0
-                    ? (float) bcdiv((string) $netReceivedBaseQty, (string) $item->conversion_rate, 4)
-                    : $netReceivedBaseQty;
+                $returnedUnitStr = $retRow && $retRow->total_returned_unit !== null
+                    ? number_format((float) $retRow->total_returned_unit, 4, '.', '')
+                    : '0.0000';
+                $returnedBaseStr = $retRow && $retRow->total_returned_base !== null
+                    ? number_format((float) $retRow->total_returned_base, 4, '.', '')
+                    : '0.0000';
+                $receivedBaseStr = number_format((float) $item->received_base_quantity, 4, '.', '');
+                $netReceivedBaseStr = bcsub($receivedBaseStr, $returnedBaseStr, 4);
+                if (bccomp($netReceivedBaseStr, '0', 4) < 0) {
+                    $netReceivedBaseStr = '0.0000';
+                }
+                $netReceivedUnitStr = bccomp((string) $item->conversion_rate, '0', 6) > 0
+                    ? bcdiv($netReceivedBaseStr, (string) $item->conversion_rate, 4)
+                    : $netReceivedBaseStr;
+                $receivedUnitStr = bccomp((string) $item->conversion_rate, '0', 6) > 0
+                    ? bcdiv($receivedBaseStr, (string) $item->conversion_rate, 4)
+                    : $receivedBaseStr;
 
                 return [
                     'id' => $item->id,
@@ -106,10 +133,11 @@ class PurchaseOrderResource extends JsonResource
                     'conversion_rate' => $item->conversion_rate,
                     'base_quantity' => $item->base_quantity,
                     'received_base_quantity' => $item->received_base_quantity,
-                    'returned_unit_quantity' => $returnedUnitQty,
-                    'returned_base_quantity' => $returnedBaseQty,
-                    'net_received_base_quantity' => $netReceivedBaseQty,
-                    'net_received_unit_quantity' => $netReceivedUnitQty,
+                    'received_unit_quantity' => (float) $receivedUnitStr,
+                    'returned_unit_quantity' => (float) $returnedUnitStr,
+                    'returned_base_quantity' => (float) $returnedBaseStr,
+                    'net_received_base_quantity' => (float) $netReceivedBaseStr,
+                    'net_received_unit_quantity' => (float) $netReceivedUnitStr,
                     'remaining_base_quantity' => $rem,
                     'remaining_unit_quantity' => $remainingUnitQty,
                     'unit_price' => $item->unit_price,
@@ -120,6 +148,8 @@ class PurchaseOrderResource extends JsonResource
                     'tax_amount' => $item->tax_amount,
                     'line_total' => $item->line_total,
                     'notes' => $item->notes,
+                    'available_units' => $item->getAttribute('available_units') ?? [],
+                    'catalog_supplier_ids' => $item->getAttribute('catalog_supplier_ids') ?? [],
                 ];
             })->values(),
             'goods_receipts' => collect($this->goodsReceipts ?? [])->map(fn ($gr) => [

@@ -54,6 +54,7 @@ class ProductResource extends JsonResource
             ])->values()->all()),
             'track_stock' => (bool) $this->track_stock,
             'can_be_sold' => (bool) $this->can_be_sold,
+            'can_be_purchased' => (bool) ($this->can_be_purchased ?? true),
             'is_taxable' => (bool) $this->is_taxable,
             'tax_rate' => $this->tax_rate,
             'min_stock' => $this->min_stock,

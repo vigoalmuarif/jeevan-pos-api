@@ -4,6 +4,9 @@ declare(strict_types=1);
 
 namespace Modules\ExtPurchaseRequest\Services;
 
+use Illuminate\Support\Facades\DB;
+use LogicException;
+use Modules\Core\Helpers\MerchantContext;
 use Modules\ExtPurchaseRequest\Enums\PurchaseRequestStatus;
 use Modules\ExtPurchaseRequest\Models\PurchaseRequest;
 use Modules\ExtPurchaseRequest\Models\PurchaseRequestItem;
@@ -15,7 +18,7 @@ use Modules\Purchase\Models\PurchaseOrder;
  * Menjaga hubungan item PR <-> item PO beserta pembukuan qty yang sudah dipesan.
  *
  * Dipisahkan dari PurchaseRequestService agar TIDAK ada ketergantungan melingkar.
- * Semua method WAJIB dipanggil di dalam DB::transaction() pemanggilnya.
+ * Semua method mutasi WAJIB dipanggil di dalam DB::transaction() pemanggilnya.
  */
 class PurchaseRequestOrderLinker
 {
@@ -30,6 +33,9 @@ class PurchaseRequestOrderLinker
             return;
         }
 
+        $this->assertInTransaction();
+        $this->requireMerchant();
+
         $itemIds = array_values(array_unique(array_map(static fn (array $a): int => (int) $a['purchase_request_item_id'], $allocations)));
         [$requests, $items] = $this->lockByItemIds($itemIds);
 
@@ -41,9 +47,14 @@ class PurchaseRequestOrderLinker
         }
 
         foreach ($sum as $itemId => $qty) {
-            /** @var PurchaseRequestItem $item */
             $item = $items->get($itemId);
+            if (! $item) {
+                throw new PurchaseRuleException('Ada item Purchase Request yang tidak ditemukan.');
+            }
             $request = $requests->get($item->purchase_request_id);
+            if (! $request) {
+                throw new PurchaseRuleException('Dokumen Purchase Request tidak ditemukan.');
+            }
 
             if (! $request->status->canConvert()) {
                 throw new PurchaseRuleException("PR {$request->document_number} tidak dapat dipesan (status: {$request->status->label()}).");
@@ -71,6 +82,8 @@ class PurchaseRequestOrderLinker
     /** PO ini dibuat dari PR (memiliki link)? */
     public function hasLinks(PurchaseOrder $order): bool
     {
+        $this->requireMerchant();
+
         return PurchaseRequestOrderLink::query()
             ->whereIn('purchase_order_item_id', $order->items()->pluck('id'))
             ->exists();
@@ -82,8 +95,13 @@ class PurchaseRequestOrderLinker
      */
     public function release(PurchaseOrder $order): void
     {
+        $this->assertInTransaction();
+        $this->requireMerchant();
+
         $links = PurchaseRequestOrderLink::query()
             ->whereIn('purchase_order_item_id', $order->items()->pluck('id'))
+            ->orderBy('id')
+            ->lockForUpdate()
             ->get();
 
         if ($links->isEmpty()) {
@@ -118,6 +136,9 @@ class PurchaseRequestOrderLinker
      */
     public function syncStatuses(array $requestIds): void
     {
+        $this->assertInTransaction();
+        $this->requireMerchant();
+
         $requests = PurchaseRequest::query()->whereIn('id', $requestIds)->with('items')->get();
 
         foreach ($requests as $request) {
@@ -160,6 +181,25 @@ class PurchaseRequestOrderLinker
         $requests = PurchaseRequest::query()->whereIn('id', $requestIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
         $items = PurchaseRequestItem::query()->whereIn('id', $itemIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
 
+        if ($items->count() !== count($itemIds)) {
+            throw new PurchaseRuleException('Ada item Purchase Request yang tidak ditemukan atau telah diubah bersamaan.');
+        }
+
         return [$requests, $items];
+    }
+
+    private function assertInTransaction(): void
+    {
+        if (DB::transactionLevel() === 0) {
+            throw new LogicException('PurchaseRequestOrderLinker harus dipanggil di dalam DB::transaction().');
+        }
+    }
+
+    private function requireMerchant(): int
+    {
+        $id = MerchantContext::id();
+        abort_unless($id !== null, 403, 'Merchant context is required.');
+
+        return $id;
     }
 }

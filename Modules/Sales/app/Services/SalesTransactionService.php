@@ -865,6 +865,19 @@ class SalesTransactionService
                     continue;
                 }
 
+                // Jika item ini sebelumnya dipotong lewat BOM/Resep (bukan SalesOut), lewati SalesVoid produk jadi.
+                $hadDirectSalesOut = DB::table('stock_mutations')
+                    ->where('merchant_id', $merchantId)
+                    ->where('reference_type', 'sales_transaction')
+                    ->where('reference_id', (int) $transaction->id)
+                    ->where('product_variant_id', (int) $item->product_variant_id)
+                    ->where('mutation_type', MutationType::SalesOut->value)
+                    ->exists();
+
+                if (! $hadDirectSalesOut) {
+                    continue;
+                }
+
                 $this->stockService->recordMutation(
                     warehouseId: (int) $transaction->warehouse_id,
                     productVariantId: (int) $item->product_variant_id,
@@ -875,6 +888,35 @@ class SalesTransactionService
                     referenceId: (int) $transaction->id,
                     referenceNumber: $transaction->transaction_number,
                     notes: 'Void penjualan: '.trim($reason),
+                    mutatedAt: $now,
+                );
+            }
+
+            // Reversal otomatis pemakaian bahan baku (RecipeOut) berdasarkan mutasi aktual saat transaksi terjadi (DEC-07 & DEC-08).
+            $recipeOutMutations = DB::table('stock_mutations')
+                ->where('merchant_id', $merchantId)
+                ->where('reference_type', 'sales_transaction')
+                ->where('reference_id', (int) $transaction->id)
+                ->where('mutation_type', MutationType::RecipeOut->value)
+                ->orderBy('product_variant_id')
+                ->orderBy('id')
+                ->get(['warehouse_id', 'product_variant_id', 'quantity', 'unit_cost']);
+
+            foreach ($recipeOutMutations as $rm) {
+                $restoreQty = round(abs((float) $rm->quantity), 4);
+                if ($restoreQty <= 0) {
+                    continue;
+                }
+                $this->stockService->recordMutation(
+                    warehouseId: (int) $rm->warehouse_id,
+                    productVariantId: (int) $rm->product_variant_id,
+                    baseQuantity: $restoreQty,
+                    mutationType: MutationType::RecipeVoid->value,
+                    incomingUnitCost: (float) $rm->unit_cost,
+                    referenceType: 'sales_transaction',
+                    referenceId: (int) $transaction->id,
+                    referenceNumber: $transaction->transaction_number,
+                    notes: 'Void bahan resep: '.trim($reason),
                     mutatedAt: $now,
                 );
             }
@@ -1409,11 +1451,150 @@ class SalesTransactionService
         $hasModifiersTable = Schema::hasTable('sales_transaction_item_modifiers');
         $now = now();
 
-        foreach ($lines as $line) {
+        // Batch-load resep aktif untuk seluruh varian & modifier pada transaksi ini (ZERO N+1).
+        $activeRecipesByVariant = [];
+        $modifierRecipesByOption = [];
+        if ($deductStock && Schema::hasTable('product_recipes') && Schema::hasTable('product_recipe_items')) {
+            $lineVariantIds = array_values(array_unique(array_map(fn (array $l) => (int) $l['product_variant_id'], $lines)));
+            if (! empty($lineVariantIds)) {
+                $recipes = DB::table('product_recipes')
+                    ->where('merchant_id', $merchantId)
+                    ->whereIn('product_variant_id', $lineVariantIds)
+                    ->where('is_active', true)
+                    ->whereNull('deleted_at')
+                    ->get(['id', 'product_variant_id', 'yield_qty']);
+
+                if ($recipes->isNotEmpty()) {
+                    $recipeIds = $recipes->pluck('id')->all();
+                    $recipeItemsByRecipe = DB::table('product_recipe_items')
+                        ->join('product_variant_units', 'product_variant_units.id', '=', 'product_recipe_items.ingredient_variant_unit_id')
+                        ->where('product_recipe_items.merchant_id', $merchantId)
+                        ->whereIn('product_recipe_items.product_recipe_id', $recipeIds)
+                        ->get([
+                            'product_recipe_items.product_recipe_id',
+                            'product_recipe_items.quantity',
+                            'product_recipe_items.waste_percent',
+                            'product_variant_units.product_variant_id as ingredient_variant_id',
+                            'product_variant_units.conversion_value',
+                        ])
+                        ->groupBy('product_recipe_id');
+
+                    foreach ($recipes as $rec) {
+                        $recItems = $recipeItemsByRecipe->get($rec->id, collect())->all();
+                        if (! empty($recItems)) {
+                            $activeRecipesByVariant[(int) $rec->product_variant_id] = [
+                                'yield_qty' => max(0.0001, (float) $rec->yield_qty),
+                                'items' => $recItems,
+                            ];
+                        }
+                    }
+                }
+            }
+
+            if (Schema::hasTable('modifier_option_recipes')) {
+                $modOptionIds = [];
+                foreach ($lines as $l) {
+                    foreach (($l['modifiers'] ?? []) as $m) {
+                        if (! empty($m['modifier_option_id'])) {
+                            $modOptionIds[] = (int) $m['modifier_option_id'];
+                        }
+                    }
+                }
+                $modOptionIds = array_values(array_unique($modOptionIds));
+                if (! empty($modOptionIds)) {
+                    $modRecipes = DB::table('modifier_option_recipes')
+                        ->join('product_variant_units', 'product_variant_units.id', '=', 'modifier_option_recipes.ingredient_variant_unit_id')
+                        ->where('modifier_option_recipes.merchant_id', $merchantId)
+                        ->whereIn('modifier_option_recipes.modifier_option_id', $modOptionIds)
+                        ->get([
+                            'modifier_option_recipes.modifier_option_id',
+                            'modifier_option_recipes.quantity',
+                            'product_variant_units.product_variant_id as ingredient_variant_id',
+                            'product_variant_units.conversion_value',
+                        ])
+                        ->groupBy('modifier_option_id');
+
+                    foreach ($modRecipes as $optId => $rows) {
+                        $modifierRecipesByOption[(int) $optId] = $rows->all();
+                    }
+                }
+            }
+        }
+
+        // Kumpulkan kebutuhan bahan baku per line & agregasi per ingredient_variant_id (DEC-07: lock deterministik ASC).
+        $lineIngredientUsage = []; // [lineIdx => [[ingredient_variant_id, base_qty], ...]]
+        $aggregatedIngredients = []; // [ingredient_variant_id => total_base_qty]
+
+        if ($deductStock && (! empty($activeRecipesByVariant) || ! empty($modifierRecipesByOption))) {
+            foreach ($lines as $idx => $line) {
+                $vId = (int) $line['product_variant_id'];
+                if (isset($activeRecipesByVariant[$vId])) {
+                    $rec = $activeRecipesByVariant[$vId];
+                    $yieldQty = (float) $rec['yield_qty'];
+                    foreach ($rec['items'] as $ri) {
+                        $effectiveQty = ((float) $ri->quantity * (1 + ((float) $ri->waste_percent / 100))) / $yieldQty;
+                        $conv = max(0.0001, (float) $ri->conversion_value);
+                        $neededBase = round($effectiveQty * $conv * (float) $line['base_quantity'], 4);
+                        if ($neededBase <= 0) {
+                            continue;
+                        }
+                        $ingVarId = (int) $ri->ingredient_variant_id;
+                        $lineIngredientUsage[$idx][] = ['ingredient_variant_id' => $ingVarId, 'base_qty' => $neededBase];
+                        $aggregatedIngredients[$ingVarId] = round(($aggregatedIngredients[$ingVarId] ?? 0.0) + $neededBase, 4);
+                    }
+                }
+
+                foreach (($line['modifiers'] ?? []) as $mod) {
+                    $optId = (int) ($mod['modifier_option_id'] ?? 0);
+                    if ($optId <= 0 || ! isset($modifierRecipesByOption[$optId])) {
+                        continue;
+                    }
+                    $modQty = max(1, (int) ($mod['quantity'] ?? 1));
+                    foreach ($modifierRecipesByOption[$optId] as $mr) {
+                        $conv = max(0.0001, (float) $mr->conversion_value);
+                        $neededBase = round((float) $mr->quantity * $conv * $modQty * (float) $line['quantity'], 4);
+                        if ($neededBase <= 0) {
+                            continue;
+                        }
+                        $ingVarId = (int) $mr->ingredient_variant_id;
+                        $lineIngredientUsage[$idx][] = ['ingredient_variant_id' => $ingVarId, 'base_qty' => $neededBase];
+                        $aggregatedIngredients[$ingVarId] = round(($aggregatedIngredients[$ingVarId] ?? 0.0) + $neededBase, 4);
+                    }
+                }
+            }
+        }
+
+        // Potong stok bahan baku secara deterministik (ingredient_variant_id ASC) dengan izin minus F&B + fallback HPP DEC-09.
+        $ingredientUnitCostByVariant = [];
+        if ($deductStock && ! empty($aggregatedIngredients)) {
+            ksort($aggregatedIngredients);
+            foreach ($aggregatedIngredients as $ingVarId => $totalBaseQty) {
+                if ($totalBaseQty <= 0) {
+                    continue;
+                }
+                $mutation = $this->stockService->recordMutation(
+                    warehouseId: (int) $transaction->warehouse_id,
+                    productVariantId: (int) $ingVarId,
+                    baseQuantity: -1 * $totalBaseQty,
+                    mutationType: MutationType::RecipeOut->value,
+                    incomingUnitCost: null,
+                    referenceType: 'sales_transaction',
+                    referenceId: (int) $transaction->id,
+                    referenceNumber: $transaction->transaction_number,
+                    notes: 'Pemakaian bahan resep '.$transaction->transaction_number,
+                    mutatedAt: $soldAt,
+                    allowNegativeOverride: true,
+                );
+                $ingredientUnitCostByVariant[(int) $ingVarId] = round((float) ($mutation->unit_cost ?? 0), 4);
+            }
+        }
+
+        foreach ($lines as $idx => $line) {
             $unitCost = 0.0;
             $lineCogs = 0.0;
+            $hasActiveRecipe = isset($activeRecipesByVariant[(int) $line['product_variant_id']]);
 
-            if ($deductStock && $line['track_stock']) {
+            if ($deductStock && ! $hasActiveRecipe && $line['track_stock']) {
                 $mutation = $this->stockService->recordMutation(
                     warehouseId: (int) $transaction->warehouse_id,
                     productVariantId: (int) $line['product_variant_id'],
@@ -1429,8 +1610,21 @@ class SalesTransactionService
 
                 $unitCost = round((float) ($mutation->unit_cost ?? 0), 4);
                 $lineCogs = round((float) $line['base_quantity'] * $unitCost, 2);
-                $totalCogs += $lineCogs;
             }
+
+            // Tambahkan HPP bahan baku (dari resep varian dan/atau resep modifier).
+            if ($deductStock && ! empty($lineIngredientUsage[$idx])) {
+                $recipeLineCost = 0.0;
+                foreach ($lineIngredientUsage[$idx] as $usage) {
+                    $ingCost = $ingredientUnitCostByVariant[$usage['ingredient_variant_id']] ?? 0.0;
+                    $recipeLineCost += $usage['base_qty'] * $ingCost;
+                }
+                $lineCogs = round($lineCogs + $recipeLineCost, 2);
+                $baseQty = max(0.0001, (float) $line['base_quantity']);
+                $unitCost = round($lineCogs / $baseQty, 4);
+            }
+
+            $totalCogs += $lineCogs;
 
             $itemRow = [
                 'merchant_id' => $merchantId,

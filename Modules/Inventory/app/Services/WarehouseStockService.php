@@ -22,7 +22,7 @@ class WarehouseStockService
 
         $config = new DataTableConfig(
             allowedFields: [
-                'id', 'product_id', 'product_name', 'product_variant_id', 'variant_name', 'sku',
+                'id', 'product_id', 'product_name', 'product_type', 'product_variant_id', 'variant_name', 'sku',
                 'branch_id', 'branch_name', 'warehouse_id', 'warehouse_name',
                 'quantity', 'base_unit_name', 'base_unit_code', 'avg_cost', 'last_mutated_at',
             ],
@@ -30,6 +30,7 @@ class WarehouseStockService
                 AllowedFilter::exact('branch_id', 'branches.id'),
                 AllowedFilter::exact('warehouse_id', 'warehouses.id'),
                 AllowedFilter::exact('product_id', 'products.id'),
+                AllowedFilter::exact('product_type', 'products.type'),
             ],
             allowedSorts: ['products.name', 'product_variants.sku', 'warehouse_stocks.quantity', 'warehouse_stocks.last_mutated_at'],
             searchableColumns: ['products.name', 'product_variants.name', 'product_variants.sku'],
@@ -54,7 +55,7 @@ class WarehouseStockService
             ->where('branches.merchant_id', MerchantContext::id())
             ->where('product_variants.merchant_id', MerchantContext::id())
             ->where('products.merchant_id', MerchantContext::id())
-            ->where('products.type', 'product')
+            ->whereIn('products.type', ['product', 'raw_material', 'semi_finished'])
             ->where('products.track_stock', true)
             ->whereNull('warehouses.deleted_at')
             ->whereNull('branches.deleted_at')
@@ -64,6 +65,7 @@ class WarehouseStockService
                 'warehouse_stocks.id',
                 'products.id as product_id',
                 'products.name as product_name',
+                'products.type as product_type',
                 'product_variants.id as product_variant_id',
                 'product_variants.name as variant_name',
                 'product_variants.sku',

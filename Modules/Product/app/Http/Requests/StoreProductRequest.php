@@ -16,7 +16,7 @@ class StoreProductRequest extends BaseFormRequest
         $catalogExists = fn ($query) => $query->whereNull('merchant_id')->orWhere('merchant_id', $merchantId);
 
         return [
-            'type' => ['sometimes', Rule::in(['product', 'service'])],
+            'type' => ['sometimes', Rule::in(['product', 'raw_material', 'semi_finished', 'service'])],
             'name' => ['required', 'string', 'max:255'],
             'description' => ['nullable', 'string'],
             'brand_id' => ['nullable', 'integer', Rule::exists('brands', 'id')->where($catalogExists)],
@@ -33,6 +33,7 @@ class StoreProductRequest extends BaseFormRequest
             ],
             'track_stock' => ['sometimes', 'boolean'],
             'can_be_sold' => ['sometimes', 'boolean'],
+            'can_be_purchased' => ['sometimes', 'boolean'],
             'is_taxable' => ['sometimes', 'boolean'],
             'tax_rate' => ['nullable', 'numeric', 'between:0,100'],
             'min_stock' => ['nullable', 'numeric', 'min:0'],
@@ -65,6 +66,19 @@ class StoreProductRequest extends BaseFormRequest
             'variants.*.additional_units.*.default_price' => ['sometimes', 'numeric', 'min:0'],
             'variants.*.images' => ['sometimes', 'array', 'max:5'],
             'variants.*.images.*' => ['required', 'image', 'mimes:jpg,jpeg,png,webp', 'max:5120'],
+
+            // Optional initial branch availability overrides.
+            'branch_overrides' => ['sometimes', 'array'],
+            'branch_overrides.*.branch_id' => [
+                'required',
+                'integer',
+                'distinct',
+                Rule::exists('branches', 'id')
+                    ->where('merchant_id', $merchantId)
+                    ->where('is_active', true)
+                    ->whereNull('deleted_at'),
+            ],
+            'branch_overrides.*.override_type' => ['required', Rule::in(['include', 'exclude'])],
         ];
     }
 

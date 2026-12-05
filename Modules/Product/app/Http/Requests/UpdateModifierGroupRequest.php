@@ -31,6 +31,9 @@ class UpdateModifierGroupRequest extends FormRequest
             'options.*.is_default' => ['nullable', 'boolean'],
             'options.*.sort_order' => ['nullable', 'integer', 'min:0'],
             'options.*.is_active' => ['nullable', 'boolean'],
+            'options.*.recipes' => ['sometimes', 'array'],
+            'options.*.recipes.*.ingredient_variant_unit_id' => ['required', 'integer', 'min:1'],
+            'options.*.recipes.*.quantity' => ['required', 'numeric', 'gt:0'],
         ];
     }
 }

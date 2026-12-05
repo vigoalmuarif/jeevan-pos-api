@@ -3,6 +3,7 @@
 use Illuminate\Support\Facades\Route;
 use Modules\Inventory\Http\Controllers\InventoryController;
 use Modules\Inventory\Http\Controllers\StockAdjustmentController;
+use Modules\Inventory\Http\Controllers\StockBatchController;
 use Modules\Inventory\Http\Controllers\StockMutationController;
 use Modules\Inventory\Http\Controllers\StockRequestController;
 use Modules\Inventory\Http\Controllers\StockTransferController;
@@ -16,6 +17,11 @@ Route::middleware([
     Route::get('warehouse-stocks', [WarehouseStockController::class, 'index'])
         ->middleware('role_or_permission:owner|inventory.view');
     Route::get('warehouse-stocks/options', [WarehouseStockController::class, 'options'])
+        ->middleware('role_or_permission:owner|inventory.view');
+
+    Route::get('stock-batches', [StockBatchController::class, 'index'])
+        ->middleware('role_or_permission:owner|inventory.view');
+    Route::get('stock-batches/options', [StockBatchController::class, 'options'])
         ->middleware('role_or_permission:owner|inventory.view');
         
     Route::get('stock-mutations', [StockMutationController::class, 'index'])

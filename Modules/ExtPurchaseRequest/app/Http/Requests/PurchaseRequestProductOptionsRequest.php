@@ -38,6 +38,7 @@ class PurchaseRequestProductOptionsRequest extends FormRequest
                     ->whereNull('deleted_at'),
             ],
             'can_be_sold' => ['nullable', 'boolean'],
+            'include_unassigned' => ['nullable', 'boolean'],
             'exclude_variant_ids' => ['nullable', 'array'],
             'exclude_variant_ids.*' => ['integer'],
             'per_page' => ['nullable', 'integer', 'min:1', 'max:50'],

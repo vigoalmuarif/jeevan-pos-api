@@ -18,7 +18,10 @@ namespace Modules\Purchase\Enums;
 enum PurchaseOrderStatus: string
 {
     case Draft = 'draft';
+    case PendingApproval = 'pending_approval';
+    case RevisionRequested = 'revision_requested';
     case Approved = 'approved';
+    case Rejected = 'rejected';
     case PartiallyReceived = 'partially_received';
     case Received = 'received';
     case Closed = 'closed';
@@ -28,7 +31,10 @@ enum PurchaseOrderStatus: string
     {
         return match ($this) {
             self::Draft => 'Draft',
+            self::PendingApproval => 'Menunggu Persetujuan',
+            self::RevisionRequested => 'Perlu Revisi',
             self::Approved => 'Disetujui',
+            self::Rejected => 'Ditolak',
             self::PartiallyReceived => 'Diterima Sebagian',
             self::Received => 'Diterima Penuh',
             self::Closed => 'Ditutup',
@@ -38,7 +44,17 @@ enum PurchaseOrderStatus: string
 
     public function isEditable(): bool
     {
-        return $this === self::Draft;
+        return in_array($this, [self::Draft, self::RevisionRequested], true);
+    }
+
+    public function canSubmit(): bool
+    {
+        return in_array($this, [self::Draft, self::RevisionRequested], true);
+    }
+
+    public function canDecide(): bool
+    {
+        return $this === self::PendingApproval;
     }
 
     /** Goods receipt baru hanya boleh dibuat dari PO yang masih memiliki sisa penerimaan. */
@@ -53,7 +69,7 @@ enum PurchaseOrderStatus: string
      */
     public function canBeCancelled(): bool
     {
-        return in_array($this, [self::Draft, self::Approved], true);
+        return in_array($this, [self::Draft, self::PendingApproval, self::RevisionRequested, self::Approved], true);
     }
 
     /** Tutup manual PO yang sisa barangnya tidak akan dikirim supplier. */
@@ -64,6 +80,6 @@ enum PurchaseOrderStatus: string
 
     public function isFinal(): bool
     {
-        return in_array($this, [self::Closed, self::Cancelled], true);
+        return in_array($this, [self::Rejected, self::Closed, self::Cancelled], true);
     }
 }

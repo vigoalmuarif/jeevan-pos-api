@@ -19,7 +19,9 @@ class PurchaseInvoiceItem extends BaseModel
 
     protected $fillable = [
         'goods_receipt_id', 'goods_receipt_item_id', 'product_variant_id', 'unit_id',
-        'unit_quantity', 'unit_price', 'discount_amount', 'allocated_discount_amount',
+        'description', 'expense_category',
+        'unit_quantity', 'unit_price', 'receipt_unit_price', 'price_variance_amount',
+        'discount_amount', 'allocated_discount_amount',
         'tax_rate', 'tax_amount', 'subtotal', 'line_total',
     ];
 
@@ -28,6 +30,8 @@ class PurchaseInvoiceItem extends BaseModel
         return [
             'unit_quantity' => 'decimal:4',
             'unit_price' => 'decimal:4',
+            'receipt_unit_price' => 'decimal:4',
+            'price_variance_amount' => 'decimal:4',
             'discount_amount' => 'decimal:4',
             'allocated_discount_amount' => 'decimal:4',
             'tax_rate' => 'decimal:2',

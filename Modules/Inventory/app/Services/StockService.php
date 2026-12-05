@@ -23,6 +23,7 @@ class StockService
         // [DITAMBAH] Biaya masuk ASLI dari mutasi masuk yang sedang dibalik (mis. void penerimaan
         // barang). Hanya dipakai untuk mutasi keluar (quantity < 0). Lihat penjelasan di bawah.
         ?float $reversedUnitCost = null,
+        ?bool $allowNegativeOverride = null,
     ): object {
         $merchantId = MerchantContext::id();
         abort_unless($merchantId, 403, 'Merchant context is required.');
@@ -61,7 +62,8 @@ class StockService
         $averageCostBefore = (float) $stock->avg_cost;
         $after = round($before + $quantity, 4);
 
-        if ($after < 0 && ! $this->allowsNegativeStock()) {
+        $allowNegative = $allowNegativeOverride ?? $this->allowsNegativeStock();
+        if ($after < 0 && ! $allowNegative) {
             throw ValidationException::withMessages([
                 'items' => 'Stok tidak mencukupi. Pengurangan akan membuat saldo stok menjadi negatif.',
             ]);
@@ -129,6 +131,11 @@ class StockService
             'created_by' => auth()->guard('merchant')->id(),
             'created_at' => now(),
         ]);
+
+        // Pemotongan otomatis FEFO untuk mutasi keluar (selain void GR yang membalik batch spesifiknya sendiri).
+        if ($quantity < 0 && $mutationType !== 'purchase_receipt_void' && \Illuminate\Support\Facades\Schema::hasTable('stock_batches')) {
+            app(StockBatchService::class)->deductFefo($warehouseId, $productVariantId, abs($quantity));
+        }
 
         return (object) [
             'id' => $mutationId,

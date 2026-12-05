@@ -329,12 +329,110 @@ class KitchenDisplayService
         $createdTickets = [];
         $now = now();
         $hasCourseCol = Schema::hasColumn('kitchen_tickets', 'course_number');
+        $hasBatchCol = Schema::hasColumn('kitchen_tickets', 'batch_number');
 
-        DB::transaction(function () use ($merchantId, $branchId, $transaction, $groupedByBucket, $now, $hasCourseCol, &$createdTickets) {
+        DB::transaction(function () use ($merchantId, $branchId, $transaction, $groupedByBucket, $now, $hasCourseCol, $hasBatchCol, &$createdTickets) {
             foreach ($groupedByBucket as $bucket) {
                 $stationId = $bucket['station_id'];
                 $courseNumber = (int) $bucket['course_number'];
                 $items = $bucket['items'];
+
+                // Smart Pending-Merge: jika tiket pada transaksi + station + course yang sama masih 'pending'
+                // (belum disentuh/dimasak dapur), gabungkan item delta langsung ke tiket tersebut.
+                $pendingQuery = KitchenTicket::query()
+                    ->where('merchant_id', $merchantId)
+                    ->where('sales_transaction_id', $transaction->id)
+                    ->where('status', 'pending')
+                    ->when(
+                        $stationId === null,
+                        fn ($q) => $q->whereNull('kitchen_station_id'),
+                        fn ($q) => $q->where('kitchen_station_id', $stationId),
+                    );
+
+                if ($hasCourseCol) {
+                    $pendingQuery->where('course_number', $courseNumber);
+                }
+
+                $pendingTicket = $pendingQuery
+                    ->lockForUpdate()
+                    ->orderByDesc('id')
+                    ->first();
+
+                if ($pendingTicket !== null) {
+                    $existingItems = KitchenTicketItem::query()
+                        ->where('merchant_id', $merchantId)
+                        ->where('kitchen_ticket_id', $pendingTicket->id)
+                        ->where('status', '<>', 'voided')
+                        ->orderBy('id')
+                        ->get();
+
+                    $existingByFp = [];
+                    foreach ($existingItems as $exItem) {
+                        $mods = is_array($exItem->modifiers_snapshot) ? $exItem->modifiers_snapshot : [];
+                        $fp = $this->itemFingerprint((int) $exItem->product_id, $exItem->variant_name, $mods, $exItem->notes);
+                        $existingByFp[$fp] = $exItem;
+                    }
+
+                    $rowsToInsert = [];
+                    foreach ($items as $row) {
+                        $fp = $this->itemFingerprint((int) $row['product_id'], $row['variant_name'], $row['modifiers_snapshot'], $row['notes']);
+                        if (isset($existingByFp[$fp])) {
+                            $target = $existingByFp[$fp];
+                            $target->update([
+                                'quantity' => round((float) $target->quantity + (float) $row['quantity'], 4),
+                                'sales_transaction_item_id' => $row['sales_transaction_item_id'],
+                                'updated_at' => $now,
+                            ]);
+                        } else {
+                            $rowsToInsert[] = [
+                                'merchant_id' => $merchantId,
+                                'kitchen_ticket_id' => $pendingTicket->id,
+                                'sales_transaction_item_id' => $row['sales_transaction_item_id'],
+                                'product_id' => $row['product_id'],
+                                'item_name' => $row['item_name'],
+                                'variant_name' => $row['variant_name'],
+                                'unit_name' => $row['unit_name'],
+                                'quantity' => $row['quantity'],
+                                'modifiers_snapshot' => json_encode($row['modifiers_snapshot']),
+                                'notes' => $row['notes'],
+                                'status' => 'pending',
+                                'created_at' => $now,
+                                'updated_at' => $now,
+                            ];
+                        }
+                    }
+
+                    if (! empty($rowsToInsert)) {
+                        KitchenTicketItem::query()->insert($rowsToInsert);
+                    }
+
+                    $pendingTicket->update([
+                        'notes' => $transaction->notes,
+                        'updated_at' => $now,
+                    ]);
+
+                    $createdTickets[] = $this->formatTicket($pendingTicket->fresh()->load(['station:id,code,name', 'items']));
+
+                    continue;
+                }
+
+                // Jika belum ada tiket pending (pesanan awal atau tiket sebelumnya sudah preparing/ready/served),
+                // buat card baru dengan batch_number berurutan agar dapur langsung mengenali '+ Tambahan #N'.
+                $priorCountQuery = KitchenTicket::query()
+                    ->where('merchant_id', $merchantId)
+                    ->where('sales_transaction_id', $transaction->id)
+                    ->where('status', '<>', 'voided')
+                    ->when(
+                        $stationId === null,
+                        fn ($q) => $q->whereNull('kitchen_station_id'),
+                        fn ($q) => $q->where('kitchen_station_id', $stationId),
+                    );
+
+                if ($hasCourseCol) {
+                    $priorCountQuery->where('course_number', $courseNumber);
+                }
+
+                $batchNumber = $priorCountQuery->count() + 1;
                 $ticketNumber = $this->nextTicketNumber($branchId);
 
                 $ticketData = [
@@ -355,6 +453,10 @@ class KitchenDisplayService
 
                 if ($hasCourseCol) {
                     $ticketData['course_number'] = $courseNumber;
+                }
+
+                if ($hasBatchCol) {
+                    $ticketData['batch_number'] = $batchNumber;
                 }
 
                 if (Schema::hasColumn('kitchen_tickets', 'sales_channel')) {
@@ -426,6 +528,269 @@ class KitchenDisplayService
 
             return $this->formatTicket($ticket->fresh()->load(['station:id,code,name', 'items']));
         });
+    }
+
+    /**
+     * Riwayat tiket KDS (served / opsional voided) + metrik waktu masak hari ini (ZERO N+1).
+     *
+     * @return array{
+     *   tickets: array<int, array<string, mixed>>,
+     *   metrics: array{served_today_count: int, avg_prep_minutes: float|null, on_time_rate: int|null}
+     * }
+     */
+    public function listHistory(
+        int $branchId,
+        ?int $stationId = null,
+        int $windowMinutes = 60,
+        bool $includeVoided = false,
+        int $limit = 50,
+    ): array {
+        $merchantId = MerchantContext::id();
+        abort_unless($merchantId, 403, 'Merchant context is required.');
+
+        $statuses = $includeVoided ? ['served', 'voided'] : ['served'];
+        $since = $windowMinutes > 0
+            ? now()->subMinutes($windowMinutes)
+            : now()->startOfDay();
+
+        $query = KitchenTicket::query()
+            ->where('merchant_id', $merchantId)
+            ->where('branch_id', $branchId)
+            ->whereIn('status', $statuses)
+            ->whereRaw('COALESCE(served_at, updated_at) >= ?', [$since])
+            ->with([
+                'station:id,code,name',
+                'items',
+            ]);
+
+        if ($stationId !== null) {
+            $query->where('kitchen_station_id', $stationId);
+        }
+
+        $tickets = $query
+            ->orderByRaw('COALESCE(served_at, updated_at) DESC')
+            ->orderByDesc('id')
+            ->limit(max(1, min(100, $limit)))
+            ->get()
+            ->map(fn (KitchenTicket $t) => $this->formatTicket($t))
+            ->values()
+            ->all();
+
+        // Metrik performa dapur hari ini (1 query ringan, portable PostgreSQL & SQLite)
+        $metricsQuery = KitchenTicket::query()
+            ->where('merchant_id', $merchantId)
+            ->where('branch_id', $branchId)
+            ->where('status', 'served')
+            ->whereRaw('COALESCE(served_at, updated_at) >= ?', [now()->startOfDay()]);
+
+        if ($stationId !== null) {
+            $metricsQuery->where('kitchen_station_id', $stationId);
+        }
+
+        $servedToday = $metricsQuery->get(['sent_at', 'ready_at', 'served_at']);
+        $servedCount = $servedToday->count();
+        $totalMinutes = 0.0;
+        $countedForAvg = 0;
+        $onTimeCount = 0;
+
+        foreach ($servedToday as $row) {
+            $finish = $row->ready_at ?? $row->served_at;
+            if ($row->sent_at && $finish) {
+                $mins = max(0.0, $row->sent_at->diffInSeconds($finish, false) / 60);
+                $totalMinutes += $mins;
+                $countedForAvg++;
+                if ($mins <= 15.0) {
+                    $onTimeCount++;
+                }
+            }
+        }
+
+        return [
+            'tickets' => $tickets,
+            'metrics' => [
+                'served_today_count' => $servedCount,
+                'avg_prep_minutes' => $countedForAvg > 0 ? round($totalMinutes / $countedForAvg, 1) : null,
+                'on_time_rate' => $countedForAvg > 0 ? (int) round(($onTimeCount / $countedForAvg) * 100) : null,
+            ],
+        ];
+    }
+
+    /**
+     * Recall / Undo Bump tiket KDS yang sudah berstatus served kembali ke papan aktif (ready / preparing).
+     *
+     * @return array<string, mixed>
+     */
+    public function recallTicket(int $ticketId, string $targetStatus = 'ready'): array
+    {
+        $merchantId = MerchantContext::id();
+        abort_unless($merchantId, 403, 'Merchant context is required.');
+
+        if (! in_array($targetStatus, ['ready', 'preparing'], true)) {
+            throw ValidationException::withMessages([
+                'status' => 'Status tujuan recall hanya mendukung ready atau preparing.',
+            ]);
+        }
+
+        return DB::transaction(function () use ($merchantId, $ticketId, $targetStatus) {
+            $ticket = KitchenTicket::query()
+                ->where('merchant_id', $merchantId)
+                ->lockForUpdate()
+                ->findOrFail($ticketId);
+
+            if ($ticket->status !== 'served') {
+                throw ValidationException::withMessages([
+                    'status' => 'Hanya tiket yang sudah selesai (served) yang dapat di-recall.',
+                ]);
+            }
+
+            $now = now();
+            $update = [
+                'status' => $targetStatus,
+                'served_at' => null,
+            ];
+
+            if ($targetStatus === 'preparing') {
+                $update['ready_at'] = null;
+                if ($ticket->started_at === null) {
+                    $update['started_at'] = $now;
+                }
+            } elseif ($ticket->ready_at === null) {
+                $update['ready_at'] = $now;
+            }
+
+            $ticket->update($update);
+
+            KitchenTicketItem::query()
+                ->where('merchant_id', $merchantId)
+                ->where('kitchen_ticket_id', $ticket->id)
+                ->where('status', '<>', 'voided')
+                ->update(['status' => $targetStatus, 'updated_at' => $now]);
+
+            return $this->formatTicket($ticket->fresh()->load(['station:id,code,name', 'items']));
+        });
+    }
+
+    /**
+     * Data papan antrian pelanggan (Customer Queue Display) teragregasi per transaksi tanpa duplikasi multi-station (ZERO N+1).
+     *
+     * @return array{
+     *   branch_id: int,
+     *   branch_name: string|null,
+     *   preparing: array<int, array<string, mixed>>,
+     *   ready: array<int, array<string, mixed>>,
+     *   server_time: string
+     * }
+     */
+    public function getQueueBoard(int $branchId, int $limit = 24): array
+    {
+        $merchantId = MerchantContext::id();
+        abort_unless($merchantId, 403, 'Merchant context is required.');
+
+        $branchName = DB::table('branches')
+            ->where('merchant_id', $merchantId)
+            ->where('id', $branchId)
+            ->value('name');
+
+        $rows = KitchenTicket::query()
+            ->where('merchant_id', $merchantId)
+            ->where('branch_id', $branchId)
+            ->where('status', '<>', 'voided')
+            ->where('sent_at', '>=', now()->startOfDay())
+            ->orderBy('sent_at')
+            ->orderBy('id')
+            ->get([
+                'id',
+                'sales_transaction_id',
+                'ticket_number',
+                'queue_number',
+                'order_type',
+                'table_code',
+                'sales_channel',
+                'channel_order_ref',
+                'status',
+                'sent_at',
+                'ready_at',
+                'updated_at',
+            ]);
+
+        $grouped = [];
+        foreach ($rows as $ticket) {
+            $groupKey = $ticket->sales_transaction_id
+                ? 'tx:'.$ticket->sales_transaction_id
+                : 'ticket:'.$ticket->id;
+            $grouped[$groupKey][] = $ticket;
+        }
+
+        $preparing = [];
+        $ready = [];
+
+        foreach ($grouped as $groupTickets) {
+            $hasPreparing = false;
+            $hasReady = false;
+            $first = $groupTickets[0];
+            $displayNumber = null;
+            $earliestSent = null;
+            $latestReady = null;
+            $latestUpdated = null;
+
+            foreach ($groupTickets as $t) {
+                if (in_array((string) $t->status, ['pending', 'preparing'], true)) {
+                    $hasPreparing = true;
+                } elseif ((string) $t->status === 'ready') {
+                    $hasReady = true;
+                }
+
+                if ($displayNumber === null && ! empty($t->queue_number)) {
+                    $displayNumber = (string) $t->queue_number;
+                }
+                if ($t->sent_at && ($earliestSent === null || $t->sent_at->lt($earliestSent))) {
+                    $earliestSent = $t->sent_at;
+                }
+                if ($t->ready_at && ($latestReady === null || $t->ready_at->gt($latestReady))) {
+                    $latestReady = $t->ready_at;
+                }
+                if ($t->updated_at && ($latestUpdated === null || $t->updated_at->gt($latestUpdated))) {
+                    $latestUpdated = $t->updated_at;
+                }
+            }
+
+            if (! $hasPreparing && ! $hasReady) {
+                continue;
+            }
+
+            $entry = [
+                'display_number' => $displayNumber ?? (string) $first->ticket_number,
+                'queue_number' => $first->queue_number ? (string) $first->queue_number : null,
+                'ticket_number' => (string) $first->ticket_number,
+                'order_type' => (string) $first->order_type,
+                'table_code' => $first->table_code ? (string) $first->table_code : null,
+                'sales_channel' => $first->sales_channel ? (string) $first->sales_channel : null,
+                'channel_order_ref' => $first->channel_order_ref ? (string) $first->channel_order_ref : null,
+                'sent_at' => $earliestSent?->toIso8601String(),
+                'ready_at' => $latestReady?->toIso8601String(),
+                'updated_at' => $latestUpdated?->toIso8601String(),
+            ];
+
+            if ($hasPreparing) {
+                $preparing[] = $entry;
+            } else {
+                $ready[] = $entry;
+            }
+        }
+
+        // Preparing: FIFO (sent_at terlama dulu); Ready: terbaru dipanggil paling atas
+        usort($preparing, fn (array $a, array $b) => strcmp((string) ($a['sent_at'] ?? ''), (string) ($b['sent_at'] ?? '')));
+        usort($ready, fn (array $a, array $b) => strcmp((string) ($b['ready_at'] ?? $b['updated_at'] ?? ''), (string) ($a['ready_at'] ?? $a['updated_at'] ?? '')));
+
+        $safeLimit = max(1, min(60, $limit));
+
+        return [
+            'branch_id' => $branchId,
+            'branch_name' => $branchName ? (string) $branchName : null,
+            'preparing' => array_slice($preparing, 0, $safeLimit),
+            'ready' => array_slice($ready, 0, $safeLimit),
+            'server_time' => now()->toIso8601String(),
+        ];
     }
 
     public function voidTicketsForTransaction(int $transactionId): void
@@ -878,6 +1243,7 @@ class KitchenDisplayService
             'ticket_number' => (string) $ticket->ticket_number,
             'order_type' => (string) $ticket->order_type,
             'course_number' => (int) ($ticket->course_number ?? 1),
+            'batch_number' => (int) ($ticket->batch_number ?? 1),
             'sales_channel' => $ticket->sales_channel ?? null,
             'channel_order_ref' => $ticket->channel_order_ref ?? null,
             'queue_number' => $ticket->queue_number,

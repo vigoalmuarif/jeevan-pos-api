@@ -32,13 +32,16 @@ class PurchaseReturnService
 {
     private const HEADER_FIELDS = [
         'branch_id', 'supplier_id', 'warehouse_id', 'goods_receipt_id',
-        'purchase_invoice_id', 'return_date', 'settlement_method', 'reason_code', 'notes',
+        'purchase_invoice_id', 'return_date', 'settlement_method',
+        'refund_method', 'refund_account_name', 'refund_reference_number', 'refund_received_at',
+        'reason_code', 'notes',
     ];
 
     public function __construct(
         private readonly PurchaseDocumentNumberService $numbers,
         private readonly StockService $stockService,
         private readonly PurchasePaymentService $payments,
+        private readonly SupplierCreditService $supplierCredits,
     ) {}
 
     public function getPaginated(Request $request): LengthAwarePaginator
@@ -227,12 +230,37 @@ class PurchaseReturnService
                                         'purchase_invoice_id' => $invoice->id,
                                         'amount' => $deductAmount,
                                     ],
-                                ]
+                                ],
+                                allowSystemDebitNote: true,
                             );
                             $return->purchase_payment_id = $payment->id;
                         }
                     }
                 }
+            }
+
+            // Jika settlement_method adalah saldo kredit/deposit supplier (GAP-PURCHASE-03), tambahkan ke ledger saldo kredit
+            if ($return->settlement_method === SettlementMethod::CreditBalance && bccomp((string) $return->grand_total, '0', 4) > 0) {
+                $this->supplierCredits->recordMutation(
+                    supplierId: (int) $return->supplier_id,
+                    amount: (string) $return->grand_total,
+                    mutationType: 'purchase_return_credit',
+                    referenceType: 'purchase_return',
+                    referenceId: (int) $return->id,
+                    referenceNumber: $return->document_number,
+                    notes: "Saldo kredit dari Retur Pembelian {$return->document_number}",
+                    mutatedAt: $return->return_date ?? now(),
+                );
+            }
+
+            // Jika settlement_method adalah pengembalian dana tunai/transfer (GAP-PURCHASE-02 Fase 1),
+            // catat nilai refund, metode, akun tujuan, nomor referensi, dan tanggal penerimaan dana.
+            if ($return->settlement_method === SettlementMethod::CashRefund && bccomp((string) $return->grand_total, '0', 4) > 0) {
+                $return->forceFill([
+                    'refund_method' => $return->refund_method ?: 'cash',
+                    'refund_received_at' => $return->refund_received_at ?? $return->return_date ?? today(),
+                    'refund_amount' => $return->grand_total,
+                ]);
             }
 
             $return->forceFill([
@@ -276,9 +304,29 @@ class PurchaseReturnService
             if ($return->purchase_payment_id) {
                 $this->payments->void(
                     $return->purchase_payment_id,
-                    "Pembatalan retur pembelian {$return->document_number}: {$reason}"
+                    "Pembatalan retur pembelian {$return->document_number}: {$reason}",
+                    allowSystemDebitNote: true
                 );
                 $return->purchase_payment_id = null;
+            }
+
+            // Jika retur ini menambah saldo kredit/deposit supplier, tarik kembali saldonya
+            // (otomatis gagal 422 jika saldo kredit sudah terpakai untuk pembayaran faktur lain).
+            if ($return->settlement_method === SettlementMethod::CreditBalance && bccomp((string) $return->grand_total, '0', 4) > 0) {
+                $this->supplierCredits->recordMutation(
+                    supplierId: (int) $return->supplier_id,
+                    amount: '-' . bcadd((string) $return->grand_total, '0', 4),
+                    mutationType: 'purchase_return_credit_void',
+                    referenceType: 'purchase_return',
+                    referenceId: (int) $return->id,
+                    referenceNumber: $return->document_number,
+                    notes: "Void Retur Pembelian {$return->document_number}: {$reason}",
+                    mutatedAt: now(),
+                );
+            }
+
+            if ($return->settlement_method === SettlementMethod::CashRefund) {
+                $return->forceFill(['refund_amount' => null]);
             }
 
             $return->forceFill([
@@ -359,7 +407,7 @@ class PurchaseReturnService
 
     private function loadReceiptForReturn(int $receiptId): GoodsReceipt
     {
-        $receipt = GoodsReceipt::query()->with('items')->findOrFail($receiptId);
+        $receipt = GoodsReceipt::query()->lockForUpdate()->with('items')->findOrFail($receiptId);
 
         if ($receipt->status !== DocumentStatus::Posted) {
             throw new PurchaseRuleException('Hanya penerimaan berstatus Posted yang dapat diretur.');
@@ -404,49 +452,73 @@ class PurchaseReturnService
                 ]);
             }
 
-            $unitQty = round((float) ($line['unit_quantity'] ?? 0), 4);
-            if ($unitQty <= 0) {
+            $unitQtyStr = $this->formatDecimal($line['unit_quantity'] ?? '0');
+            if (bccomp($unitQtyStr, '0', 4) <= 0) {
                 throw ValidationException::withMessages([
                     "items.{$index}.unit_quantity" => 'Jumlah retur harus lebih besar dari 0.',
                 ]);
             }
 
-            $alreadyReturned = $returnedQuantities[$grItem->id] ?? 0.0;
-            $maxReturnable = round((float) $grItem->unit_quantity - $alreadyReturned, 4);
+            $grUnitQtyStr = $this->formatDecimal($grItem->unit_quantity);
+            $alreadyReturnedStr = $this->formatDecimal($returnedQuantities[$grItem->id] ?? '0');
+            $maxReturnableStr = bcsub($grUnitQtyStr, $alreadyReturnedStr, 4);
+            if (bccomp($maxReturnableStr, '0', 4) < 0) {
+                $maxReturnableStr = '0.0000';
+            }
 
-            if ($unitQty > $maxReturnable) {
+            if (bccomp($unitQtyStr, $maxReturnableStr, 4) > 0) {
+                $unitQtyDisplay = rtrim(rtrim($unitQtyStr, '0'), '.');
+                $maxDisplay = rtrim(rtrim($maxReturnableStr, '0'), '.');
                 throw ValidationException::withMessages([
-                    "items.{$index}.unit_quantity" => "Jumlah retur ({$unitQty}) melebihi sisa penerimaan yang dapat diretur ({$maxReturnable}).",
+                    "items.{$index}.unit_quantity" => "Jumlah retur ({$unitQtyDisplay}) melebihi sisa penerimaan yang dapat diretur ({$maxDisplay}).",
                 ]);
             }
 
-            $conversionRate = (float) $grItem->conversion_rate;
-            $baseQty = round($unitQty * $conversionRate, 4);
-            $unitPrice = (float) $grItem->unit_price;
-            $lineSubtotal = round($unitQty * $unitPrice, 4);
-            $taxRate = (float) $grItem->tax_rate;
-            $lineTax = round($lineSubtotal * ($taxRate / 100), 4);
-            $lineTotal = round($lineSubtotal + $lineTax, 4);
+            $conversionRateStr = $this->formatDecimal($grItem->conversion_rate);
+            $baseQtyStr = $this->roundHalfUp(bcmul($unitQtyStr, $conversionRateStr, 10));
+
+            // Hitung proporsional dari kolom ternormalisasi eksklusif pada goods_receipt_items
+            // (sudah memperhitungkan diskon item, alokasi diskon header, dan ekstraksi pajak inklusif).
+            // Untuk retur parsial, line_total dihitung proporsional lalu tax = line_total - subtotal
+            // agar bebas selisih pembulatan ganda (+0.0001).
+            $grSubtotalStr = $this->formatDecimal($grItem->subtotal);
+            $grTaxAmountStr = $this->formatDecimal($grItem->tax_amount);
+            $grLineTotalStr = bcadd($grSubtotalStr, $grTaxAmountStr, 4);
+
+            if (bccomp($unitQtyStr, $grUnitQtyStr, 4) === 0) {
+                $lineSubtotalStr = $grSubtotalStr;
+                $lineTaxStr = $grTaxAmountStr;
+                $lineTotalStr = $grLineTotalStr;
+            } else {
+                $ratio = bcdiv($unitQtyStr, $grUnitQtyStr, 10);
+                $lineTotalStr = $this->roundHalfUp(bcmul($grLineTotalStr, $ratio, 10));
+                $lineSubtotalStr = $this->roundHalfUp(bcmul($grSubtotalStr, $ratio, 10));
+                $lineTaxStr = bcsub($lineTotalStr, $lineSubtotalStr, 4);
+                if (bccomp($lineTaxStr, '0', 4) < 0) {
+                    $lineTaxStr = '0.0000';
+                    $lineSubtotalStr = $lineTotalStr;
+                }
+            }
 
             $prepared[] = [
                 'goods_receipt_item_id' => $grItem->id,
                 'product_variant_id' => $grItem->product_variant_id,
                 'unit_id' => $grItem->unit_id,
-                'unit_quantity' => $unitQty,
-                'conversion_rate' => $conversionRate,
-                'base_quantity' => $baseQty,
-                'unit_price' => $unitPrice,
-                'unit_cost' => (float) $grItem->unit_cost,
-                'subtotal' => $lineSubtotal,
-                'tax_rate' => $taxRate,
-                'tax_amount' => $lineTax,
-                'line_total' => $lineTotal,
+                'unit_quantity' => $unitQtyStr,
+                'conversion_rate' => $conversionRateStr,
+                'base_quantity' => $baseQtyStr,
+                'unit_price' => $this->formatDecimal($grItem->unit_price),
+                'unit_cost' => $this->formatDecimal($grItem->unit_cost),
+                'subtotal' => $lineSubtotalStr,
+                'tax_rate' => $this->formatDecimal($grItem->tax_rate),
+                'tax_amount' => $lineTaxStr,
+                'line_total' => $lineTotalStr,
                 'reason' => $line['reason'] ?? null,
             ];
 
-            $subtotal = bcadd($subtotal, (string) $lineSubtotal, 4);
-            $taxAmount = bcadd($taxAmount, (string) $lineTax, 4);
-            $grandTotal = bcadd($grandTotal, (string) $lineTotal, 4);
+            $subtotal = bcadd($subtotal, $lineSubtotalStr, 4);
+            $taxAmount = bcadd($taxAmount, $lineTaxStr, 4);
+            $grandTotal = bcadd($grandTotal, $lineTotalStr, 4);
         }
 
         return [
@@ -482,8 +554,13 @@ class PurchaseReturnService
      */
     private function getReturnedQuantities(int $receiptId, ?int $ignoreReturnId = null): array
     {
+        $merchantId = MerchantContext::id();
+        abort_unless($merchantId, 403, 'Merchant context is required.');
+
         $query = DB::table('purchase_return_items as pri')
             ->join('purchase_returns as pr', 'pr.id', '=', 'pri.purchase_return_id')
+            ->where('pr.merchant_id', $merchantId)
+            ->where('pri.merchant_id', $merchantId)
             ->where('pr.goods_receipt_id', $receiptId)
             ->whereIn('pr.status', [DocumentStatus::Draft->value, DocumentStatus::Posted->value])
             ->whereNull('pr.deleted_at');
@@ -498,6 +575,30 @@ class PurchaseReturnService
             ->pluck('total_returned', 'goods_receipt_item_id')
             ->map(fn ($val) => (float) $val)
             ->toArray();
+    }
+
+    /** Format nilai numerik ke string desimal skala 4 dengan pembulatan HALF-UP (DEC-06). */
+    private function formatDecimal(mixed $value): string
+    {
+        if ($value === null || $value === '') {
+            return '0.0000';
+        }
+
+        $str = is_string($value) ? trim($value) : number_format((float) $value, 10, '.', '');
+        if (! preg_match('/^-?\d+(\.\d+)?$/', $str)) {
+            return '0.0000';
+        }
+
+        return $this->roundHalfUp($str);
+    }
+
+    private function roundHalfUp(string $value): string
+    {
+        $half = '0.00005';
+
+        return bccomp($value, '0', 10) >= 0
+            ? bcadd($value, $half, 4)
+            : bcsub($value, $half, 4);
     }
 }
 

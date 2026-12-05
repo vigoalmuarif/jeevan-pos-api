@@ -73,7 +73,11 @@ class GoodsReceiptController extends BaseController
     public function update(StoreGoodsReceiptRequest $request, int $goodsReceipt): JsonResponse
     {
         $data = $request->validated();
-        $this->goodsReceipts->update($this->goodsReceipts->find($goodsReceipt), $data, $data['items']);
+        $this->goodsReceipts->update(
+            \Modules\Purchase\Models\GoodsReceipt::query()->findOrFail($goodsReceipt),
+            $data,
+            $data['items']
+        );
 
         return $this->success(
             new GoodsReceiptResource($this->goodsReceipts->find($goodsReceipt)),
@@ -83,14 +87,14 @@ class GoodsReceiptController extends BaseController
 
     public function destroy(int $goodsReceipt): JsonResponse
     {
-        $this->goodsReceipts->delete($this->goodsReceipts->find($goodsReceipt));
+        $this->goodsReceipts->delete(\Modules\Purchase\Models\GoodsReceipt::query()->findOrFail($goodsReceipt));
 
         return $this->noContent();
     }
 
     public function post(int $goodsReceipt): JsonResponse
     {
-        $this->goodsReceipts->post($this->goodsReceipts->find($goodsReceipt));
+        $this->goodsReceipts->post(\Modules\Purchase\Models\GoodsReceipt::query()->findOrFail($goodsReceipt));
 
         return $this->success(
             new GoodsReceiptResource($this->goodsReceipts->find($goodsReceipt)),
@@ -101,7 +105,7 @@ class GoodsReceiptController extends BaseController
     public function void(VoidGoodsReceiptRequest $request, int $goodsReceipt): JsonResponse
     {
         $this->goodsReceipts->void(
-            $this->goodsReceipts->find($goodsReceipt),
+            \Modules\Purchase\Models\GoodsReceipt::query()->findOrFail($goodsReceipt),
             $request->validated('void_reason')
         );
 
@@ -109,5 +113,12 @@ class GoodsReceiptController extends BaseController
             new GoodsReceiptResource($this->goodsReceipts->find($goodsReceipt)),
             'Penerimaan barang berhasil dibatalkan.'
         );
+    }
+
+    public function pdf(Request $request, int $goodsReceipt, \Modules\Purchase\Services\PurchasePdfService $pdfs): \Illuminate\Http\Response
+    {
+        [$pdf, $filename] = $pdfs->goodsReceipt($goodsReceipt);
+
+        return $pdfs->toResponse($pdf, $filename, $request->boolean('download'));
     }
 }

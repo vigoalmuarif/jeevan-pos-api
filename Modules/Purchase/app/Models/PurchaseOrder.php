@@ -13,6 +13,7 @@ use Modules\Operational\Models\Warehouse;
 use Modules\Partner\Models\Supplier;
 use Modules\Purchase\Enums\DiscountType;
 use Modules\Purchase\Enums\PurchaseOrderStatus;
+use Modules\User\Models\User;
 
 /**
  * Purchase Order (opsional dipakai merchant). Tidak menggerakkan stok.
@@ -54,7 +55,9 @@ class PurchaseOrder extends BaseModel
             'discount_amount' => 'decimal:4',
             'tax_amount' => 'decimal:4',
             'grand_total' => 'decimal:4',
+            'submitted_at' => 'datetime',
             'approved_at' => 'datetime',
+            'rejected_at' => 'datetime',
             'cancelled_at' => 'datetime',
         ];
     }
@@ -84,5 +87,35 @@ class PurchaseOrder extends BaseModel
     public function goodsReceipts(): HasMany
     {
         return $this->hasMany(GoodsReceipt::class);
+    }
+
+    public function creator(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function updater(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'updated_by');
+    }
+
+    public function submitter(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'submitted_by');
+    }
+
+    public function approver(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'approved_by');
+    }
+
+    public function rejecter(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'rejected_by');
+    }
+
+    public function canceller(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'cancelled_by');
     }
 }

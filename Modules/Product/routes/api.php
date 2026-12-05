@@ -9,6 +9,7 @@ use Modules\Product\Http\Controllers\ProductPriceController;
 use Modules\Product\Http\Controllers\ProductVariantUnitController;
 use Modules\Product\Http\Controllers\AssortmentController;
 use Modules\Product\Http\Controllers\ModifierGroupController;
+use Modules\Product\Http\Controllers\ProductRecipeController;
 use Modules\Product\Http\Controllers\UnitController;
 
 Route::middleware([
@@ -53,6 +54,7 @@ Route::middleware([
         Route::delete('branches/{branch}/product-overrides/{variant}', [AssortmentController::class, 'removeOverride'])->whereNumber('branch')->whereNumber('variant')->middleware('role_or_permission:owner|product.update');
         Route::get('branches/{branch}/active-products', [AssortmentController::class, 'activeProducts'])->whereNumber('branch')->middleware('role_or_permission:owner|product.view');
         Route::get('branches/{branch}/product-availability', [AssortmentController::class, 'availability'])->whereNumber('branch')->middleware('role_or_permission:owner|product.view|product.update');
+        Route::get('products/{product}/branch-availability', [AssortmentController::class, 'productBranchAvailability'])->whereNumber('product')->middleware('role_or_permission:owner|product.view|product.update');
 
         Route::get('modifier-groups', [ModifierGroupController::class, 'index'])->middleware('role_or_permission:owner|product.view');
         Route::post('modifier-groups', [ModifierGroupController::class, 'store'])->middleware('role_or_permission:owner|product.create');
@@ -60,6 +62,13 @@ Route::middleware([
         Route::patch('modifier-groups/{modifierGroup}', [ModifierGroupController::class, 'update'])->whereNumber('modifierGroup')->middleware('role_or_permission:owner|product.update');
         Route::delete('modifier-groups/{modifierGroup}', [ModifierGroupController::class, 'destroy'])->whereNumber('modifierGroup')->middleware('role_or_permission:owner|product.delete');
         Route::put('products/{product}/modifier-groups', [ModifierGroupController::class, 'syncProductGroups'])->whereNumber('product')->middleware('role_or_permission:owner|product.update');
+
+        Route::get('recipes', [ProductRecipeController::class, 'index'])->middleware('role_or_permission:owner|product.view');
+        Route::get('recipes/ingredients', [ProductRecipeController::class, 'ingredients'])->middleware('role_or_permission:owner|product.view');
+        Route::get('variants/{variant}/recipe', [ProductRecipeController::class, 'show'])->whereNumber('variant')->middleware('role_or_permission:owner|product.view');
+        Route::put('variants/{variant}/recipe', [ProductRecipeController::class, 'upsert'])->whereNumber('variant')->middleware('role_or_permission:owner|product.update');
+        Route::delete('variants/{variant}/recipe', [ProductRecipeController::class, 'destroy'])->whereNumber('variant')->middleware('role_or_permission:owner|product.update');
+        Route::put('modifier-options/{modifierOption}/recipes', [ProductRecipeController::class, 'syncModifierOption'])->whereNumber('modifierOption')->middleware('role_or_permission:owner|product.update');
 
         Route::name('products.')
             ->group(function() {

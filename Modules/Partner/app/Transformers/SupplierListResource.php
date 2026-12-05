@@ -18,6 +18,7 @@ class SupplierListResource extends JsonResource
             'phone'             => $this->phone,
             'payment_term_days' => $this->payment_term_days,
             'is_active'         => $this->is_active,
+            'products_count'    => (int) ($this->products_count ?? 0),
         ];
     }
 }

@@ -8,9 +8,11 @@ use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Modules\Core\Abstracts\BaseController;
 use Modules\Purchase\Http\Requests\CancelPurchaseOrderRequest;
 use Modules\Purchase\Http\Requests\StorePurchaseOrderRequest;
+use Modules\Purchase\Models\PurchaseOrder;
 use Modules\Purchase\Services\PurchaseOrderService;
 use Modules\Purchase\Transformers\PurchaseOrderListResource;
 use Modules\Purchase\Transformers\PurchaseOrderResource;
+use Modules\Purchase\Transformers\ReceivablePurchaseOrderResource;
 
 class PurchaseOrderController extends BaseController
 {
@@ -18,6 +20,21 @@ class PurchaseOrderController extends BaseController
 
     public function index(Request $request): AnonymousResourceCollection
     {
+        $filterBag = $request->query('filter');
+        if (is_array($filterBag)) {
+            $cleaned = $filterBag;
+            foreach (['supplier_id', 'warehouse_id', 'branch_id'] as $intKey) {
+                if (array_key_exists($intKey, $cleaned) && $cleaned[$intKey] !== null && $cleaned[$intKey] !== '') {
+                    if (! is_numeric($cleaned[$intKey]) || (int) $cleaned[$intKey] <= 0) {
+                        unset($cleaned[$intKey]);
+                    } else {
+                        $cleaned[$intKey] = (string) (int) $cleaned[$intKey];
+                    }
+                }
+            }
+            $request->query->set('filter', $cleaned);
+        }
+
         return PurchaseOrderListResource::collection(
             $this->orders->getPaginated($request)
         );
@@ -30,10 +47,11 @@ class PurchaseOrderController extends BaseController
 
     public function receivable(Request $request): JsonResponse
     {
-        $supplierId = $request->query('supplier_id') ? (int) $request->query('supplier_id') : null;
+        $rawSupplierId = $request->query('supplier_id');
+        $supplierId = is_numeric($rawSupplierId) && (int) $rawSupplierId > 0 ? (int) $rawSupplierId : null;
 
         return $this->success(
-            PurchaseOrderResource::collection($this->orders->getReceivable($supplierId))
+            ReceivablePurchaseOrderResource::collection($this->orders->getReceivable($supplierId))
         );
     }
 
@@ -56,7 +74,7 @@ class PurchaseOrderController extends BaseController
     public function update(StorePurchaseOrderRequest $request, int $id): JsonResponse
     {
         $data = $request->validated();
-        $this->orders->update($this->orders->find($id), $data, $data['items']);
+        $this->orders->update(PurchaseOrder::query()->findOrFail($id), $data, $data['items']);
 
         return $this->success(
             new PurchaseOrderResource($this->orders->find($id)),
@@ -66,24 +84,76 @@ class PurchaseOrderController extends BaseController
 
     public function destroy(int $id): JsonResponse
     {
-        $this->orders->delete($this->orders->find($id));
+        $this->orders->delete(PurchaseOrder::query()->findOrFail($id));
 
         return $this->noContent();
     }
 
-    public function approve(int $id): JsonResponse
+    public function submit(int $id): JsonResponse
     {
-        $order = $this->orders->approve($this->orders->find($id));
+        $order = $this->orders->submit(PurchaseOrder::query()->findOrFail($id));
 
         return $this->success(
             new PurchaseOrderResource($this->orders->find($order->id)),
-            'Purchase Order berhasil disetujui.'
+            $order->status === \Modules\Purchase\Enums\PurchaseOrderStatus::PendingApproval
+                ? 'Purchase Order berhasil diajukan untuk persetujuan.'
+                : 'Purchase Order berhasil disetujui.'
+        );
+    }
+
+    public function approve(Request $request, int $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'notes' => ['nullable', 'string', 'max:1000'],
+        ]);
+        $target = PurchaseOrder::query()->findOrFail($id);
+        $wasPending = $target->status === \Modules\Purchase\Enums\PurchaseOrderStatus::PendingApproval;
+        $order = $this->orders->approve($target, $validated['notes'] ?? null);
+
+        $message = match ($order->status) {
+            \Modules\Purchase\Enums\PurchaseOrderStatus::PendingApproval => $wasPending
+                ? 'Tahap persetujuan tercatat. Menunggu persetujuan level berikutnya.'
+                : 'Purchase Order berhasil diajukan untuk persetujuan.',
+            default => 'Purchase Order berhasil disetujui.',
+        };
+
+        return $this->success(
+            new PurchaseOrderResource($this->orders->find($order->id)),
+            $message
+        );
+    }
+
+    public function reject(Request $request, int $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'reason' => ['required', 'string', 'max:255'],
+        ]);
+
+        $order = $this->orders->reject(PurchaseOrder::query()->findOrFail($id), $validated['reason']);
+
+        return $this->success(
+            new PurchaseOrderResource($this->orders->find($order->id)),
+            'Purchase Order ditolak.'
+        );
+    }
+
+    public function requestRevision(Request $request, int $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'reason' => ['required', 'string', 'max:500'],
+        ]);
+
+        $order = $this->orders->requestRevision(PurchaseOrder::query()->findOrFail($id), $validated['reason']);
+
+        return $this->success(
+            new PurchaseOrderResource($this->orders->find($order->id)),
+            'Permintaan revisi Purchase Order berhasil dikirim.'
         );
     }
 
     public function cancel(CancelPurchaseOrderRequest $request, int $id): JsonResponse
     {
-        $order = $this->orders->cancel($this->orders->find($id), $request->validated('reason'));
+        $order = $this->orders->cancel(PurchaseOrder::query()->findOrFail($id), $request->validated('reason'));
 
         return $this->success(
             new PurchaseOrderResource($this->orders->find($order->id)),
@@ -93,11 +163,18 @@ class PurchaseOrderController extends BaseController
 
     public function close(int $id): JsonResponse
     {
-        $order = $this->orders->close($this->orders->find($id));
+        $order = $this->orders->close(PurchaseOrder::query()->findOrFail($id));
 
         return $this->success(
             new PurchaseOrderResource($this->orders->find($order->id)),
             'Purchase Order berhasil ditutup.'
         );
+    }
+
+    public function pdf(Request $request, int $id, \Modules\Purchase\Services\PurchasePdfService $pdfs): \Illuminate\Http\Response
+    {
+        [$pdf, $filename] = $pdfs->purchaseOrder($id);
+
+        return $pdfs->toResponse($pdf, $filename, $request->boolean('download'));
     }
 }

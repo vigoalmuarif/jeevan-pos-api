@@ -27,7 +27,7 @@ class GoodsReceiptItem extends BaseModel
         'unit_quantity', 'conversion_rate', 'base_quantity',
         'unit_price', 'discount_type', 'discount_value', 'discount_amount',
         'allocated_discount_amount', 'tax_rate', 'tax_amount', 'subtotal', 'line_total',
-        'cost_amount', 'unit_cost', 'notes',
+        'allocated_landed_cost', 'cost_amount', 'unit_cost', 'notes',
     ];
 
     protected function casts(): array
@@ -45,6 +45,7 @@ class GoodsReceiptItem extends BaseModel
             'tax_amount' => 'decimal:4',
             'subtotal' => 'decimal:4',
             'line_total' => 'decimal:4',
+            'allocated_landed_cost' => 'decimal:4',
             'cost_amount' => 'decimal:4',
             'unit_cost' => 'decimal:4',
         ];
@@ -74,5 +75,10 @@ class GoodsReceiptItem extends BaseModel
     public function purchaseReturnItems(): HasMany
     {
         return $this->hasMany(PurchaseReturnItem::class);
+    }
+
+    public function batches(): HasMany
+    {
+        return $this->hasMany(GoodsReceiptItemBatch::class);
     }
 }

@@ -39,7 +39,7 @@ class PurchaseInvoiceController extends Controller
     {
         $invoice = $this->service->create(
             $request->safe()->except('goods_receipt_ids'),
-            $request->validated('goods_receipt_ids'),
+            $request->validated('goods_receipt_ids') ?? [],
         );
 
         return (new PurchaseInvoiceResource($this->service->findForCurrentMerchant($invoice->id)))
@@ -73,5 +73,12 @@ class PurchaseInvoiceController extends Controller
         $this->service->void($id, $request->validated('reason'));
 
         return new PurchaseInvoiceResource($this->service->findForCurrentMerchant($id));
+    }
+
+    public function pdf(Request $request, int $id, \Modules\Purchase\Services\PurchasePdfService $pdfs): \Illuminate\Http\Response
+    {
+        [$pdf, $filename] = $pdfs->purchaseInvoice($id);
+
+        return $pdfs->toResponse($pdf, $filename, $request->boolean('download'));
     }
 }

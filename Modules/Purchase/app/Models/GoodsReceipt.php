@@ -14,6 +14,7 @@ use Modules\Operational\Models\Warehouse;
 use Modules\Partner\Models\Supplier;
 use Modules\Purchase\Enums\DiscountType;
 use Modules\Purchase\Enums\DocumentStatus;
+use Modules\User\Models\User;
 
 /**
  * Goods Receipt (Penerimaan Barang) = SATU-SATUNYA dokumen pembelian yang menggerakkan stok
@@ -33,7 +34,9 @@ class GoodsReceipt extends BaseModel
         'receipt_date', 'delivery_note_number',
         'is_tax_inclusive', 'tax_in_cost',
         'items_subtotal', 'discount_type', 'discount_value', 'discount_amount',
-        'tax_amount', 'grand_total', 'notes',
+        'tax_amount', 'grand_total',
+        'landed_cost_amount', 'landed_cost_allocation_method', 'landed_cost_notes',
+        'notes',
     ];
 
     protected $attributes = ['status' => 'draft'];
@@ -52,6 +55,7 @@ class GoodsReceipt extends BaseModel
             'discount_amount' => 'decimal:4',
             'tax_amount' => 'decimal:4',
             'grand_total' => 'decimal:4',
+            'landed_cost_amount' => 'decimal:4',
             'posted_at' => 'datetime',
             'voided_at' => 'datetime',
         ];
@@ -108,5 +112,25 @@ class GoodsReceipt extends BaseModel
     public function purchaseReturns(): HasMany
     {
         return $this->hasMany(PurchaseReturn::class);
+    }
+
+    public function creator(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function updater(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'updated_by');
+    }
+
+    public function poster(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'posted_by');
+    }
+
+    public function voider(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'voided_by');
     }
 }

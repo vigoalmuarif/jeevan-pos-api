@@ -104,6 +104,57 @@ class KitchenDisplayController extends Controller
         ]);
     }
 
+    public function history(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'branch_id' => ['required', 'integer', 'min:1'],
+            'station_id' => ['nullable', 'integer', 'min:1'],
+            'window_minutes' => ['nullable', 'integer', 'min:0', 'max:1440'],
+            'include_voided' => ['nullable', 'boolean'],
+            'limit' => ['nullable', 'integer', 'min:1', 'max:100'],
+        ]);
+
+        return response()->json([
+            'data' => $this->kdsService->listHistory(
+                branchId: (int) $validated['branch_id'],
+                stationId: isset($validated['station_id']) ? (int) $validated['station_id'] : null,
+                windowMinutes: array_key_exists('window_minutes', $validated) ? (int) $validated['window_minutes'] : 60,
+                includeVoided: (bool) ($validated['include_voided'] ?? false),
+                limit: isset($validated['limit']) ? (int) $validated['limit'] : 50,
+            ),
+        ]);
+    }
+
+    public function recallTicket(Request $request, int $ticket): JsonResponse
+    {
+        $validated = $request->validate([
+            'status' => ['nullable', 'string', Rule::in(['ready', 'preparing'])],
+        ]);
+
+        return response()->json([
+            'data' => $this->kdsService->recallTicket(
+                ticketId: $ticket,
+                targetStatus: (string) ($validated['status'] ?? 'ready'),
+            ),
+            'message' => 'Tiket berhasil dikembalikan ke papan KDS.',
+        ]);
+    }
+
+    public function queueBoard(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'branch_id' => ['required', 'integer', 'min:1'],
+            'limit' => ['nullable', 'integer', 'min:1', 'max:60'],
+        ]);
+
+        return response()->json([
+            'data' => $this->kdsService->getQueueBoard(
+                branchId: (int) $validated['branch_id'],
+                limit: isset($validated['limit']) ? (int) $validated['limit'] : 24,
+            ),
+        ]);
+    }
+
     public function dispatchTransaction(int $transaction): JsonResponse
     {
         $tx = $this->txService->show($transaction);

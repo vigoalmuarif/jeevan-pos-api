@@ -7,10 +7,12 @@ namespace Modules\Product\Services;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
 use Modules\Core\Helpers\MerchantContext;
 use Modules\Product\Models\ModifierGroup;
 use Modules\Product\Models\ModifierOption;
+use Modules\Product\Models\ModifierOptionRecipe;
 use Modules\Product\Models\Product;
 
 class ModifierGroupService
@@ -20,9 +22,13 @@ class ModifierGroupService
         $merchantId = MerchantContext::id();
         abort_unless($merchantId, 403, 'Merchant context is required.');
 
+        $with = Schema::hasTable('modifier_option_recipes')
+            ? ['options.recipes.ingredientUnit.unit:id,name,code', 'options.recipes.ingredientUnit.variant:id,product_id,name', 'options.recipes.ingredientUnit.variant.product:id,name']
+            : ['options'];
+
         $query = ModifierGroup::query()
             ->where('merchant_id', $merchantId)
-            ->with(['options'])
+            ->with($with)
             ->withCount('products');
 
         if (! empty($filters['search'])) {
@@ -44,9 +50,13 @@ class ModifierGroupService
         $merchantId = MerchantContext::id();
         abort_unless($merchantId, 403, 'Merchant context is required.');
 
+        $with = Schema::hasTable('modifier_option_recipes')
+            ? ['options.recipes.ingredientUnit.unit:id,name,code', 'options.recipes.ingredientUnit.variant:id,product_id,name', 'options.recipes.ingredientUnit.variant.product:id,name']
+            : ['options'];
+
         return ModifierGroup::query()
             ->where('merchant_id', $merchantId)
-            ->with(['options'])
+            ->with($with)
             ->withCount('products')
             ->findOrFail($id);
     }
@@ -77,7 +87,11 @@ class ModifierGroupService
 
             $this->syncOptions($merchantId, $group, $data['options'] ?? []);
 
-            return $group->load(['options'])->loadCount('products');
+            $with = Schema::hasTable('modifier_option_recipes')
+                ? ['options.recipes.ingredientUnit.unit:id,name,code', 'options.recipes.ingredientUnit.variant:id,product_id,name', 'options.recipes.ingredientUnit.variant.product:id,name']
+                : ['options'];
+
+            return $group->load($with)->loadCount('products');
         });
     }
 
@@ -123,7 +137,11 @@ class ModifierGroupService
                 $this->syncOptions($merchantId, $group, $data['options'] ?? []);
             }
 
-            return $group->load(['options'])->loadCount('products');
+            $with = Schema::hasTable('modifier_option_recipes')
+                ? ['options.recipes.ingredientUnit.unit:id,name,code', 'options.recipes.ingredientUnit.variant:id,product_id,name', 'options.recipes.ingredientUnit.variant.product:id,name']
+                : ['options'];
+
+            return $group->load($with)->loadCount('products');
         });
     }
 
@@ -203,7 +221,7 @@ class ModifierGroupService
 
         $retainedIds = [];
         $now = now();
-        $insertRows = [];
+        $hasRecipeTable = Schema::hasTable('modifier_option_recipes');
 
         foreach ($options as $index => $opt) {
             $optId = isset($opt['id']) ? (int) $opt['id'] : null;
@@ -216,16 +234,43 @@ class ModifierGroupService
             ];
 
             if ($optId !== null && $existingById->has($optId)) {
-                $existingById->get($optId)->update($payload);
+                $optionModel = $existingById->get($optId);
+                $optionModel->update($payload);
                 $retainedIds[] = $optId;
             } else {
-                $insertRows[] = [
+                $optionModel = ModifierOption::query()->create([
                     'merchant_id' => $merchantId,
                     'modifier_group_id' => $group->id,
                     ...$payload,
-                    'created_at' => $now,
-                    'updated_at' => $now,
-                ];
+                ]);
+                $retainedIds[] = (int) $optionModel->id;
+            }
+
+            if ($hasRecipeTable && array_key_exists('recipes', $opt) && is_array($opt['recipes'])) {
+                ModifierOptionRecipe::query()
+                    ->where('merchant_id', $merchantId)
+                    ->where('modifier_option_id', $optionModel->id)
+                    ->delete();
+
+                $recipeRows = [];
+                foreach ($opt['recipes'] as $rec) {
+                    $unitId = (int) ($rec['ingredient_variant_unit_id'] ?? 0);
+                    $qty = round((float) ($rec['quantity'] ?? 0), 4);
+                    if ($unitId <= 0 || $qty <= 0) {
+                        continue;
+                    }
+                    $recipeRows[] = [
+                        'merchant_id' => $merchantId,
+                        'modifier_option_id' => $optionModel->id,
+                        'ingredient_variant_unit_id' => $unitId,
+                        'quantity' => $qty,
+                        'created_at' => $now,
+                        'updated_at' => $now,
+                    ];
+                }
+                if (! empty($recipeRows)) {
+                    ModifierOptionRecipe::query()->insert($recipeRows);
+                }
             }
         }
 
@@ -240,10 +285,6 @@ class ModifierGroupService
                 ->where('modifier_group_id', $group->id)
                 ->whereIn('id', $toDeleteIds)
                 ->delete();
-        }
-
-        if (! empty($insertRows)) {
-            ModifierOption::query()->insert($insertRows);
         }
     }
 }

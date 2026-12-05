@@ -30,6 +30,7 @@ class SupplierResource extends JsonResource
             'bank_account_number' => $this->bank_account_number,
             'notes'               => $this->notes,
             'is_active'           => $this->is_active,
+            'products_count'      => (int) ($this->products_count ?? 0),
             'created_at'          => $this->created_at?->toIso8601String(),
             'updated_at'          => $this->updated_at?->toIso8601String(),
 

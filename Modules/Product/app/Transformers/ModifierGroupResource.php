@@ -28,6 +28,16 @@ class ModifierGroupResource extends JsonResource
                 'is_default' => (bool) $opt->is_default,
                 'sort_order' => (int) $opt->sort_order,
                 'is_active' => (bool) $opt->is_active,
+                'recipes' => $opt->relationLoaded('recipes')
+                    ? $opt->recipes->map(fn ($r) => [
+                        'id' => (int) $r->id,
+                        'ingredient_variant_unit_id' => (int) $r->ingredient_variant_unit_id,
+                        'ingredient_name' => (string) ($r->ingredientUnit?->variant?->product?->name ?? 'Bahan'),
+                        'variant_name' => $r->ingredientUnit?->variant?->name,
+                        'unit_name' => (string) ($r->ingredientUnit?->unit?->name ?? 'unit'),
+                        'quantity' => (float) $r->quantity,
+                    ])->values()->all()
+                    : [],
             ])->values()->all()),
             'created_at' => $this->created_at?->toIso8601String(),
             'updated_at' => $this->updated_at?->toIso8601String(),

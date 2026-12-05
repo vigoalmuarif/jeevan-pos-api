@@ -158,7 +158,7 @@ class KitchenDisplayTest extends TestCase
         $this->assertSame('Mie Goreng', $kitchenTickets[0]['items'][0]['item_name']);
         $this->assertSame('Matcha Latte', $barTickets[0]['items'][0]['item_name']);
 
-        // 2. Tambah pesanan susulan di Meja T-01: Matcha Latte menjadi 2 (+1 delta untuk Bar saja!)
+        // 2. Tambah pesanan susulan saat Bar masih PENDING: Smart Merge ke card pending yang sama (tidak bikin card baru!)
         $this->tableService->saveTableOrder($t1['id'], [
             'guest_count' => 2,
             'items' => [
@@ -167,11 +167,29 @@ class KitchenDisplayTest extends TestCase
             ],
         ]);
 
-        // Kitchen tetap 1 tiket (tidak dikirim ulang), Bar bertambah 1 tiket baru dengan qty delta = 1!
+        // Kitchen tetap 1 tiket, Bar tetap 1 tiket (pending di-merge menjadi qty 2, batch_number = 1)
         $this->assertCount(1, $this->kdsService->listTickets(1, $kitchen['id']));
-        $barTicketsAfter = $this->kdsService->listTickets(1, $bar['id']);
-        $this->assertCount(2, $barTicketsAfter);
-        $this->assertSame(1.0, (float) $barTicketsAfter[1]['items'][0]['quantity']);
+        $barTicketsAfterMerge = $this->kdsService->listTickets(1, $bar['id']);
+        $this->assertCount(1, $barTicketsAfterMerge);
+        $this->assertSame(1, $barTicketsAfterMerge[0]['batch_number']);
+        $this->assertSame(2.0, (float) $barTicketsAfterMerge[0]['items'][0]['quantity']);
+
+        // 2b. Setelah Bar mulai dimasak (preparing), tambahan baru (+1 Matcha Latte) WAJIB membuat card baru batch_number = 2
+        $this->kdsService->updateTicketStatus($barTicketsAfterMerge[0]['id'], 'preparing');
+        $this->tableService->saveTableOrder($t1['id'], [
+            'guest_count' => 2,
+            'items' => [
+                ['product_variant_unit_id' => 100, 'quantity' => 1, 'notes' => 'Tanpa daun bawang'],
+                ['product_variant_unit_id' => 200, 'quantity' => 3],
+            ],
+        ]);
+
+        $barTicketsAfterPrep = $this->kdsService->listTickets(1, $bar['id']);
+        $this->assertCount(2, $barTicketsAfterPrep);
+        $this->assertSame(1, $barTicketsAfterPrep[0]['batch_number']);
+        $this->assertSame(2.0, (float) $barTicketsAfterPrep[0]['items'][0]['quantity']);
+        $this->assertSame(2, $barTicketsAfterPrep[1]['batch_number']);
+        $this->assertSame(1.0, (float) $barTicketsAfterPrep[1]['items'][0]['quantity']);
 
         // 3. Progres status tiket: pending -> preparing -> ready -> served
         $ticketId = $kitchenTickets[0]['id'];
@@ -404,6 +422,8 @@ class KitchenDisplayTest extends TestCase
             $table->unsignedBigInteger('kitchen_station_id')->nullable();
             $table->string('ticket_number', 40);
             $table->string('order_type', 20)->default('dine_in');
+            $table->unsignedTinyInteger('course_number')->default(1);
+            $table->unsignedSmallInteger('batch_number')->default(1);
             $table->string('queue_number', 20)->nullable();
             $table->string('table_code', 30)->nullable();
             $table->string('table_name', 80)->nullable();

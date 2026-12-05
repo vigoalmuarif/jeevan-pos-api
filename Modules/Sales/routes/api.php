@@ -156,7 +156,14 @@ Route::middleware([
             ->middleware('role_or_permission:owner|sales.shift.manage');
         Route::get('tickets', [KitchenDisplayController::class, 'tickets'])
             ->middleware('role_or_permission:owner|sales.pos.access|sales.shift.manage|sales.view');
+        Route::get('history', [KitchenDisplayController::class, 'history'])
+            ->middleware('role_or_permission:owner|sales.pos.access|sales.shift.manage|sales.view');
+        Route::get('queue-board', [KitchenDisplayController::class, 'queueBoard'])
+            ->middleware('role_or_permission:owner|sales.pos.access|sales.shift.manage|sales.view');
         Route::patch('tickets/{ticket}/status', [KitchenDisplayController::class, 'updateTicketStatus'])
+            ->whereNumber('ticket')
+            ->middleware('role_or_permission:owner|sales.pos.access|sales.shift.manage');
+        Route::post('tickets/{ticket}/recall', [KitchenDisplayController::class, 'recallTicket'])
             ->whereNumber('ticket')
             ->middleware('role_or_permission:owner|sales.pos.access|sales.shift.manage');
         Route::post('transactions/{transaction}/dispatch', [KitchenDisplayController::class, 'dispatchTransaction'])

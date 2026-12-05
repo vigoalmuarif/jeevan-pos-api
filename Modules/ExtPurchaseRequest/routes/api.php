@@ -9,12 +9,16 @@ Route::middleware([
     'resolve.merchant',
     'merchant.active',
     'auth:merchant',
+    'module:purchase',
 ])->prefix('purchase-requests')->name('purchase-requests.')->group(function () {
     Route::get('/options', [PurchaseRequestController::class, 'options'])
         ->middleware('role_or_permission:owner|purchase.request.view|purchase.request.create|purchase.request.update');
 
     Route::get('/product-options', [PurchaseRequestController::class, 'productOptions'])
         ->middleware('role_or_permission:owner|purchase.request.view|purchase.request.create|purchase.request.update');
+
+    Route::get('/low-stock-suggestions', [PurchaseRequestController::class, 'lowStockSuggestions'])
+        ->middleware('role_or_permission:owner|purchase.request.recommend|purchase.request.view|purchase.request.create|purchase.request.update');
 
     Route::get('/approved-items', [PurchaseRequestController::class, 'approvedItems'])
         ->middleware('role_or_permission:owner|purchase.request.view|purchase.request.convert|purchase.order.create');
@@ -45,13 +49,17 @@ Route::middleware([
 
     Route::post('/{purchaseRequest}/submit', [PurchaseRequestController::class, 'submit'])
         ->whereNumber('purchaseRequest')
-        ->middleware('role_or_permission:owner|purchase.request.create|purchase.request.update');
+        ->middleware('role_or_permission:owner|purchase.request.submit|purchase.request.create|purchase.request.update');
 
     Route::post('/{purchaseRequest}/approve', [PurchaseRequestController::class, 'approve'])
         ->whereNumber('purchaseRequest')
         ->middleware('role_or_permission:owner|purchase.request.approve');
 
     Route::post('/{purchaseRequest}/reject', [PurchaseRequestController::class, 'reject'])
+        ->whereNumber('purchaseRequest')
+        ->middleware('role_or_permission:owner|purchase.request.approve|purchase.request.reject');
+
+    Route::post('/{purchaseRequest}/request-revision', [PurchaseRequestController::class, 'requestRevision'])
         ->whereNumber('purchaseRequest')
         ->middleware('role_or_permission:owner|purchase.request.approve|purchase.request.reject');
 

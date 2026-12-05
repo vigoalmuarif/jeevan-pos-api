@@ -12,7 +12,7 @@ class GoodsReceiptListResource extends JsonResource
         return [
             'id' => $this->id,
             'document_number' => $this->document_number,
-            'receipt_date' => $this->receipt_date,
+            'receipt_date' => $this->receipt_date?->toDateString(),
             'supplier_id' => $this->supplier_id,
             'supplier_name' => $this->supplier?->name,
             'warehouse_id' => $this->warehouse_id,

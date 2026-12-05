@@ -28,7 +28,9 @@ class PurchaseReturn extends BaseModel
     protected $fillable = [
         'branch_id', 'document_number', 'supplier_id', 'warehouse_id',
         'goods_receipt_id', 'purchase_invoice_id', 'purchase_payment_id', 'return_date',
-        'settlement_method', 'reason_code', 'subtotal', 'tax_amount',
+        'settlement_method', 'refund_method', 'refund_account_name', 'refund_reference_number',
+        'refund_received_at', 'refund_amount',
+        'reason_code', 'subtotal', 'tax_amount',
         'grand_total', 'notes',
     ];
 
@@ -42,6 +44,8 @@ class PurchaseReturn extends BaseModel
     {
         return [
             'return_date' => 'date',
+            'refund_received_at' => 'date',
+            'refund_amount' => 'decimal:4',
             'status' => DocumentStatus::class,
             'settlement_method' => SettlementMethod::class,
             'reason_code' => ReturnReason::class,

@@ -12,6 +12,7 @@ enum PaymentMethod: string
     case Transfer = 'transfer';
     case Giro = 'giro';
     case DebitNote = 'debit_note';
+    case SupplierCredit = 'supplier_credit';
     case Other = 'other';
 
     public function label(): string
@@ -21,6 +22,7 @@ enum PaymentMethod: string
             self::Transfer => 'Transfer Bank',
             self::Giro => 'Giro / Cek',
             self::DebitNote => 'Potong Retur (Debit Note)',
+            self::SupplierCredit => 'Saldo Kredit / Deposit Supplier',
             self::Other => 'Lainnya',
         };
     }

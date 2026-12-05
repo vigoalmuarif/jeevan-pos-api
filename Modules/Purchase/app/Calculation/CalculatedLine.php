@@ -23,6 +23,7 @@ final readonly class CalculatedLine
         public string $lineTotal,
         public string $costAmount,
         public string $unitCost,
+        public string $allocatedLandedCost = '0.0000',
     ) {
     }
 
@@ -52,6 +53,7 @@ final readonly class CalculatedLine
     public function toCostAmounts(): array
     {
         return [
+            'allocated_landed_cost' => $this->allocatedLandedCost,
             'cost_amount' => $this->costAmount,
             'unit_cost' => $this->unitCost,
         ];

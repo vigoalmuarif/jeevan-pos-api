@@ -42,7 +42,7 @@ class UpdateProductRequest extends BaseFormRequest
         $catalogExists = fn ($query) => $query->whereNull('merchant_id')->orWhere('merchant_id', $merchantId);
 
         return [
-            'type' => ['sometimes', Rule::in(['product', 'service'])],
+            'type' => ['sometimes', Rule::in(['product', 'raw_material', 'semi_finished', 'service'])],
             'name' => ['sometimes', 'required', 'string', 'max:255'],
             'description' => ['sometimes', 'nullable', 'string'],
             'brand_id' => ['sometimes', 'nullable', 'integer', Rule::exists('brands', 'id')->where($catalogExists)],
@@ -59,6 +59,7 @@ class UpdateProductRequest extends BaseFormRequest
             ],
             'track_stock' => ['sometimes', 'boolean'],
             'can_be_sold' => ['sometimes', 'boolean'],
+            'can_be_purchased' => ['sometimes', 'boolean'],
             'is_taxable' => ['sometimes', 'boolean'],
             'tax_rate' => ['sometimes', 'nullable', 'numeric', 'between:0,100'],
             'min_stock' => ['sometimes', 'nullable', 'numeric', 'min:0'],
