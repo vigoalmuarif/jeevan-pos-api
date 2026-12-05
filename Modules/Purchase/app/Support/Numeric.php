@@ -27,7 +27,18 @@ final class Numeric
         }
 
         if (is_string($value)) {
-            return trim($value);
+            $trimmed = trim($value);
+            if ($trimmed === '') {
+                return $default;
+            }
+            if (preg_match('/^-?\d+(\.\d+)?$/', $trimmed) === 1) {
+                return $trimmed;
+            }
+            if (is_numeric($trimmed)) {
+                return rtrim(rtrim(sprintf('%.10F', (float) $trimmed), '0'), '.') ?: '0';
+            }
+
+            throw new PurchaseRuleException('Nilai angka tidak valid.');
         }
 
         throw new PurchaseRuleException('Nilai angka tidak valid.');

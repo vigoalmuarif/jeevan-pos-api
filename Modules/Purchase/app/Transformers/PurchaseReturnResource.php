@@ -15,6 +15,11 @@ class PurchaseReturnResource extends JsonResource
             'return_date' => $this->return_date?->toDateString(),
             'status' => $this->status?->value ?? $this->status,
             'settlement_method' => $this->settlement_method?->value ?? $this->settlement_method,
+            'refund_method' => $this->refund_method,
+            'refund_account_name' => $this->refund_account_name,
+            'refund_reference_number' => $this->refund_reference_number,
+            'refund_received_at' => $this->refund_received_at?->toDateString(),
+            'refund_amount' => $this->refund_amount,
             'reason_code' => $this->reason_code?->value ?? $this->reason_code,
             'supplier_id' => $this->supplier_id,
             'supplier' => $this->supplier ? [

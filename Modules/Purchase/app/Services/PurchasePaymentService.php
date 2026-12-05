@@ -12,6 +12,7 @@ use Modules\Core\Helpers\MerchantContext;
 use Modules\Core\Support\DataTableConfig;
 use Modules\Core\Support\ServerSideTable;
 use Modules\Purchase\Enums\DocumentStatus;
+use Modules\Purchase\Enums\PaymentMethod;
 use Modules\Purchase\Enums\PaymentStatus;
 use Modules\Purchase\Exceptions\PurchaseRuleException;
 use Modules\Purchase\Models\PurchaseInvoice;
@@ -42,6 +43,7 @@ class PurchasePaymentService
 
     public function __construct(
         private readonly PurchaseDocumentNumberService $numbers,
+        private readonly SupplierCreditService $supplierCredits,
     ) {
     }
 
@@ -104,7 +106,10 @@ class PurchasePaymentService
     public function findForCurrentMerchant(int $id): array
     {
         $merchantId = $this->requireMerchant();
-        $payment = PurchasePayment::query()->where('merchant_id', $merchantId)->findOrFail($id);
+        $payment = PurchasePayment::query()
+            ->where('merchant_id', $merchantId)
+            ->with(['creator:id,name', 'updater:id,name', 'voider:id,name'])
+            ->findOrFail($id);
 
         $supplier = DB::table('suppliers')
             ->where('merchant_id', $merchantId)
@@ -112,7 +117,10 @@ class PurchasePaymentService
             ->first(['id', 'name']);
 
         $allocations = DB::table('purchase_payment_allocations as alloc')
-            ->join('purchase_invoices as inv', 'inv.id', '=', 'alloc.purchase_invoice_id')
+            ->join('purchase_invoices as inv', function ($join) use ($merchantId) {
+                $join->on('inv.id', '=', 'alloc.purchase_invoice_id')
+                    ->where('inv.merchant_id', '=', $merchantId);
+            })
             ->where('alloc.merchant_id', $merchantId)
             ->where('alloc.purchase_payment_id', $payment->id)
             ->select([
@@ -137,7 +145,11 @@ class PurchasePaymentService
             'status' => $payment->status,
             'voided_at' => $payment->voided_at,
             'void_reason' => $payment->void_reason,
+            'created_by_name' => $payment->creator?->name,
+            'updated_by_name' => $payment->updater?->name,
+            'voided_by_name' => $payment->voider?->name,
             'created_at' => $payment->created_at,
+            'updated_at' => $payment->updated_at,
             'allocations' => $allocations,
         ];
     }
@@ -148,9 +160,11 @@ class PurchasePaymentService
      */
     public function payableInvoices(int $supplierId): Collection
     {
-        $this->requireMerchant();
+        $merchantId = $this->requireMerchant();
+        $today = $this->merchantToday();
 
         return PurchaseInvoice::query()
+            ->where('merchant_id', $merchantId)
             ->outstanding()
             ->where('supplier_id', $supplierId)
             ->orderBy('due_date')
@@ -167,7 +181,7 @@ class PurchasePaymentService
                 'paid_amount' => $i->paid_amount,
                 'balance_amount' => $i->balance_amount,
                 'payment_status' => $i->payment_status,
-                'is_overdue' => $i->due_date !== null && $i->due_date->lt(today()),
+                'is_overdue' => $i->due_date !== null && $i->due_date->toDateString() < $today,
             ]);
     }
 
@@ -177,15 +191,27 @@ class PurchasePaymentService
 
     /**
      * @param list<array{purchase_invoice_id:int|string, amount:int|float|string}> $allocations
+     * @param bool $allowSystemDebitNote true hanya jika dipanggil internal oleh PurchaseReturnService / PurchaseInvoiceService
      */
-    public function create(array $data, array $allocations): PurchasePayment
+    public function create(array $data, array $allocations, bool $allowSystemDebitNote = false): PurchasePayment
     {
-        return DB::transaction(function () use ($data, $allocations) {
+        $merchantId = $this->requireMerchant();
+
+        $rawMethod = $data['payment_method'] ?? null;
+        $methodValue = $rawMethod instanceof PaymentMethod ? $rawMethod->value : (string) $rawMethod;
+        if (! $allowSystemDebitNote && $methodValue === PaymentMethod::DebitNote->value) {
+            throw new PurchaseRuleException(
+                'Pembayaran dengan metode Debit Note hanya dapat dibuat secara otomatis oleh sistem melalui Retur Pembelian.'
+            );
+        }
+
+        return DB::transaction(function () use ($merchantId, $data, $allocations) {
             $amounts = $this->normalizeAllocations($allocations);
 
             // Faktur dikunci berurutan id: dua pembayaran yang menyentuh faktur yang sama
             // selalu mengunci dengan urutan sama, sehingga tidak saling menunggu (deadlock).
             $invoices = PurchaseInvoice::query()
+                ->where('merchant_id', $merchantId)
                 ->whereIn('id', array_keys($amounts))
                 ->orderBy('id')
                 ->lockForUpdate()
@@ -237,6 +263,21 @@ class PurchasePaymentService
                 $this->moveInvoicePaid($invoices->get($invoiceId), $amount, add: true);
             }
 
+            // Jika pembayaran memakai Saldo Kredit / Deposit Supplier, potong saldo kredit di transaksi yang sama.
+            if ($payment->payment_method === PaymentMethod::SupplierCredit) {
+                $this->supplierCredits->recordMutation(
+                    supplierId: $supplierId,
+                    amount: '-' . $total,
+                    mutationType: 'payment_usage',
+                    referenceType: 'purchase_payment',
+                    referenceId: (int) $payment->id,
+                    referenceNumber: $payment->document_number,
+                    paymentMethod: PaymentMethod::SupplierCredit->value,
+                    notes: "Pemakaian saldo kredit untuk pembayaran {$payment->document_number}",
+                    mutatedAt: $payment->payment_date ?? now(),
+                );
+            }
+
             return $payment->load('allocations');
         });
     }
@@ -244,26 +285,65 @@ class PurchasePaymentService
     /**
      * Void pembayaran: nominal dikembalikan ke sisa hutang faktur terkait, dan status bayarnya
      * dihitung ulang. Pembayaran yang di-void tetap tersimpan untuk audit.
+     *
+     * @param bool $allowSystemDebitNote true hanya jika dipanggil internal oleh PurchaseReturnService::void()
      */
-    public function void(int|PurchasePayment $payment, string $reason): PurchasePayment
+    public function void(int|PurchasePayment $payment, string $reason, bool $allowSystemDebitNote = false): PurchasePayment
     {
-        return DB::transaction(function () use ($payment, $reason) {
+        $merchantId = $this->requireMerchant();
+        $reason = trim($reason);
+        if ($reason === '') {
+            throw new PurchaseRuleException('Alasan pembatalan wajib diisi.');
+        }
+
+        return DB::transaction(function () use ($merchantId, $payment, $reason, $allowSystemDebitNote) {
             $id = $payment instanceof PurchasePayment ? $payment->getKey() : $payment;
-            $payment = PurchasePayment::query()->lockForUpdate()->with('allocations')->findOrFail($id);
+            $payment = PurchasePayment::query()
+                ->where('merchant_id', $merchantId)
+                ->lockForUpdate()
+                ->with('allocations')
+                ->findOrFail($id);
 
             if (! $payment->status->canVoid()) {
                 throw new PurchaseRuleException('Pembayaran ini sudah dibatalkan.');
             }
 
+            if (! $allowSystemDebitNote && $payment->payment_method === PaymentMethod::DebitNote) {
+                throw new PurchaseRuleException(
+                    'Pembayaran Debit Note dari Retur Pembelian hanya dapat dibatalkan dengan me-void dokumen Retur Pembelian terkait.'
+                );
+            }
+
+            $invoiceIds = $payment->allocations->pluck('purchase_invoice_id')->unique()->values();
             $invoices = PurchaseInvoice::query()
-                ->whereIn('id', $payment->allocations->pluck('purchase_invoice_id'))
+                ->where('merchant_id', $merchantId)
+                ->whereIn('id', $invoiceIds)
                 ->orderBy('id')
                 ->lockForUpdate()
                 ->get()
                 ->keyBy('id');
 
+            if ($invoices->count() !== $invoiceIds->count()) {
+                throw new PurchaseRuleException('Ada faktur teralokasi yang tidak ditemukan sehingga pembayaran tidak dapat dibatalkan.');
+            }
+
             foreach ($payment->allocations as $allocation) {
                 $this->moveInvoicePaid($invoices->get($allocation->purchase_invoice_id), (string) $allocation->amount, add: false);
+            }
+
+            // Jika pembayaran memakai Saldo Kredit Supplier, kembalikan saldo kredit saat di-void.
+            if ($payment->payment_method === PaymentMethod::SupplierCredit) {
+                $this->supplierCredits->recordMutation(
+                    supplierId: (int) $payment->supplier_id,
+                    amount: bcadd((string) $payment->amount, '0', 4),
+                    mutationType: 'payment_usage_void',
+                    referenceType: 'purchase_payment',
+                    referenceId: (int) $payment->id,
+                    referenceNumber: $payment->document_number,
+                    paymentMethod: PaymentMethod::SupplierCredit->value,
+                    notes: "Pengembalian saldo kredit dari void pembayaran {$payment->document_number}: {$reason}",
+                    mutatedAt: now(),
+                );
             }
 
             $payment->forceFill([
@@ -343,5 +423,16 @@ class PurchasePaymentService
         abort_unless(MerchantContext::check(), 403, 'Merchant context is required.');
 
         return (int) MerchantContext::id();
+    }
+
+    /** Tanggal hari ini (Y-m-d) menurut zona waktu merchant (DEC-06). */
+    private function merchantToday(): string
+    {
+        $merchant = MerchantContext::get();
+        $timezone = data_get($merchant?->metadata ?? [], 'timezone')
+            ?: ($merchant?->timezone ?? null)
+            ?: config('app.timezone', 'Asia/Jakarta');
+
+        return now($timezone)->toDateString();
     }
 }

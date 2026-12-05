@@ -31,6 +31,8 @@ class StockMutationService
             allowedFilters: [
                 AllowedFilter::exact('branch_id', 'branches.id'),
                 AllowedFilter::exact('warehouse_id', 'warehouses.id'),
+                AllowedFilter::exact('product_type', 'products.type'),
+                AllowedFilter::exact('mutation_type', 'stock_mutations.mutation_type'),
             ],
             allowedSorts: [
                 'products.name', 'product_variants.sku', 'stock_mutations.mutation_type',
@@ -56,7 +58,7 @@ class StockMutationService
             ->where('branches.merchant_id', $merchantId)
             ->where('product_variants.merchant_id', $merchantId)
             ->where('products.merchant_id', $merchantId)
-            ->where('products.type', 'product')
+            ->whereIn('products.type', ['product', 'raw_material', 'semi_finished'])
             ->where('products.track_stock', true)
             ->whereNull('warehouses.deleted_at')
             ->whereNull('branches.deleted_at')

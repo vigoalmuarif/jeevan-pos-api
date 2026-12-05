@@ -173,6 +173,147 @@ class AssortmentService
             ->all();
     }
 
+    public function productBranchAvailability(int $productId, ?string $search = null, int $page = 1, int $perPage = 20): array
+    {
+        $merchantId = $this->merchantId();
+
+        $productExists = DB::table('products')
+            ->where('id', $productId)
+            ->where('merchant_id', $merchantId)
+            ->whereNull('deleted_at')
+            ->exists();
+
+        abort_unless($productExists, 404, 'Produk tidak ditemukan.');
+
+        $variantIds = DB::table('product_variants')
+            ->where('merchant_id', $merchantId)
+            ->where('product_id', $productId)
+            ->where('is_active', true)
+            ->whereNull('deleted_at')
+            ->pluck('id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        $branchQuery = DB::table('branches')
+            ->where('merchant_id', $merchantId)
+            ->where('is_active', true)
+            ->whereNull('deleted_at');
+
+        $trimmedSearch = trim((string) $search);
+        if ($trimmedSearch !== '') {
+            $like = '%' . mb_strtolower($trimmedSearch) . '%';
+            $branchQuery->where(function ($q) use ($like) {
+                $q->whereRaw('LOWER(name) LIKE ?', [$like])
+                    ->orWhereRaw('LOWER(code) LIKE ?', [$like]);
+            });
+        }
+
+        $paginator = $branchQuery
+            ->orderByDesc('is_main')
+            ->orderBy('name')
+            ->paginate($perPage, ['id', 'name', 'code', 'is_main'], 'page', $page);
+
+        $branches = collect($paginator->items());
+        $branchIds = $branches->pluck('id')->map(fn ($id) => (int) $id)->all();
+
+        $activeMap = [];
+        $overrideMap = [];
+
+        if ($branchIds !== [] && $variantIds !== []) {
+            $activeRows = DB::table('branch_active_products')
+                ->where('merchant_id', $merchantId)
+                ->whereIn('branch_id', $branchIds)
+                ->whereIn('product_variant_id', $variantIds)
+                ->get(['branch_id', 'product_variant_id', 'source']);
+
+            foreach ($activeRows as $row) {
+                $activeMap[(int) $row->branch_id][(int) $row->product_variant_id] = $row->source;
+            }
+
+            $overrideRows = DB::table('branch_product_overrides')
+                ->where('merchant_id', $merchantId)
+                ->whereIn('branch_id', $branchIds)
+                ->whereIn('product_variant_id', $variantIds)
+                ->where('is_active', true)
+                ->get(['branch_id', 'product_variant_id', 'override_type']);
+
+            foreach ($overrideRows as $row) {
+                $overrideMap[(int) $row->branch_id][(int) $row->product_variant_id] = $row->override_type;
+            }
+        }
+
+        $data = $branches->map(function ($branch) use ($variantIds, $activeMap, $overrideMap) {
+            $bId = (int) $branch->id;
+            $variants = [];
+            foreach ($variantIds as $vId) {
+                $source = $activeMap[$bId][$vId] ?? null;
+                $variants[(string) $vId] = [
+                    'is_available' => $source !== null,
+                    'source' => $source,
+                    'override_type' => $overrideMap[$bId][$vId] ?? null,
+                ];
+            }
+
+            return [
+                'branch_id' => $bId,
+                'branch_name' => $branch->name,
+                'branch_code' => $branch->code,
+                'is_main' => (bool) $branch->is_main,
+                'variants' => (object) $variants,
+            ];
+        })->values()->all();
+
+        return [
+            'data' => $data,
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'last_page' => $paginator->lastPage(),
+                'per_page' => $paginator->perPage(),
+                'total' => $paginator->total(),
+            ],
+        ];
+    }
+
+    public function applyProductBranchOverrides(array $variantIds, array $overrides): void
+    {
+        $merchantId = $this->merchantId();
+        $variantIds = collect($variantIds)->map(fn ($id) => (int) $id)->unique()->values()->all();
+        if ($variantIds === [] || $overrides === []) {
+            return;
+        }
+
+        $now = now();
+        $affectedBranchIds = [];
+
+        foreach ($overrides as $entry) {
+            $branchId = (int) $entry['branch_id'];
+            $overrideType = (string) $entry['override_type'];
+            $this->assertBranch($branchId, $merchantId);
+            $affectedBranchIds[$branchId] = true;
+
+            foreach ($variantIds as $variantId) {
+                DB::table('branch_product_overrides')->updateOrInsert(
+                    [
+                        'merchant_id' => $merchantId,
+                        'branch_id' => $branchId,
+                        'product_variant_id' => $variantId,
+                    ],
+                    [
+                        'override_type' => $overrideType,
+                        'reason' => null,
+                        'is_active' => true,
+                        'updated_at' => $now,
+                        'created_at' => $now,
+                    ]
+                );
+            }
+        }
+
+        foreach (array_keys($affectedBranchIds) as $branchId) {
+            $this->rebuildBranch((int) $branchId);
+        }
+    }
+
     public function refreshVariants(array $variantIds): void
     {
         $merchantId = $this->merchantId();

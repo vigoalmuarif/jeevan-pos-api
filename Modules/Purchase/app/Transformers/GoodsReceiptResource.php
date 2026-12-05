@@ -14,6 +14,7 @@ class GoodsReceiptResource extends JsonResource
         // Hitung kuantitas retur per item yang sudah diposting
         $returnedQuantities = DB::table('purchase_return_items as pri')
             ->join('purchase_returns as pr', 'pr.id', '=', 'pri.purchase_return_id')
+            ->where('pr.merchant_id', $this->merchant_id)
             ->where('pr.goods_receipt_id', $this->id)
             ->where('pr.status', DocumentStatus::Posted->value)
             ->whereNull('pr.deleted_at')
@@ -34,6 +35,7 @@ class GoodsReceiptResource extends JsonResource
 
             return [
                 'id' => $item->id,
+                'purchase_order_item_id' => $item->purchase_order_item_id,
                 'product_variant_id' => $item->product_variant_id,
                 'product_name' => $item->productVariant?->product?->name,
                 'variant_name' => $item->productVariant?->name,
@@ -53,8 +55,19 @@ class GoodsReceiptResource extends JsonResource
                 'tax_rate' => $item->tax_rate,
                 'tax_amount' => $item->tax_amount,
                 'line_total' => $item->line_total,
+                'allocated_landed_cost' => $item->allocated_landed_cost ?? '0.0000',
                 'unit_cost' => $item->unit_cost,
                 'notes' => $item->notes,
+                'track_expiry' => (bool) ($item->productVariant?->product?->track_expiry ?? false),
+                'available_units' => $item->getAttribute('available_units') ?? [],
+                'batches' => collect($item->batches ?? [])->map(fn ($b) => [
+                    'id' => $b->id,
+                    'batch_number' => $b->batch_number,
+                    'expiry_date' => $b->expiry_date?->toDateString(),
+                    'unit_quantity' => $b->unit_quantity,
+                    'base_quantity' => $b->base_quantity,
+                    'notes' => $b->notes,
+                ])->values(),
             ];
         })->values();
 
@@ -94,6 +107,7 @@ class GoodsReceiptResource extends JsonResource
             'supplier_name' => $this->supplier?->name,
             'warehouse_id' => $this->warehouse_id,
             'warehouse_name' => $this->warehouse?->name,
+            'branch_id' => $this->branch_id,
             'receipt_date' => $this->receipt_date?->toDateString(),
             'delivery_note_number' => $this->delivery_note_number,
             'status' => $this->status?->value,
@@ -105,12 +119,19 @@ class GoodsReceiptResource extends JsonResource
             'discount_amount' => $this->discount_amount,
             'tax_amount' => $this->tax_amount,
             'grand_total' => $this->grand_total,
+            'landed_cost_amount' => $this->landed_cost_amount ?? '0.0000',
+            'landed_cost_allocation_method' => $this->landed_cost_allocation_method ?? 'value',
+            'landed_cost_notes' => $this->landed_cost_notes,
             'notes' => $this->notes,
-            'posted_at' => $this->posted_at,
-            'voided_at' => $this->voided_at,
+            'posted_at' => $this->posted_at?->toISOString(),
+            'posted_by_name' => $this->poster?->name,
+            'voided_at' => $this->voided_at?->toISOString(),
+            'voided_by_name' => $this->voider?->name,
             'void_reason' => $this->void_reason,
-            'created_at' => $this->created_at,
-            'updated_at' => $this->updated_at,
+            'created_by_name' => $this->creator?->name,
+            'updated_by_name' => $this->updater?->name,
+            'created_at' => $this->created_at?->toISOString(),
+            'updated_at' => $this->updated_at?->toISOString(),
             'has_returns' => $returns->isNotEmpty(),
             'total_returned_quantity' => $totalReturned,
             'remaining_returnable_quantity' => $remainingReturnable,

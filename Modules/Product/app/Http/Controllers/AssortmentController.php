@@ -3,6 +3,7 @@
 namespace Modules\Product\Http\Controllers;
 
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Modules\Core\Abstracts\BaseController;
 use Modules\Product\Http\Requests\StoreAssortmentGroupRequest;
 use Modules\Product\Http\Requests\StoreBranchProductOverrideRequest;
@@ -54,5 +55,26 @@ class AssortmentController extends BaseController
     public function availability(int $branch): JsonResponse
     {
         return $this->success($this->service->availability($branch));
+    }
+
+    public function productBranchAvailability(Request $request, int $product): JsonResponse
+    {
+        $search = $request->query('search');
+        $page = max(1, (int) $request->query('page', 1));
+        $perPage = min(100, max(1, (int) $request->query('per_page', 20)));
+
+        $result = $this->service->productBranchAvailability(
+            $product,
+            is_string($search) ? $search : null,
+            $page,
+            $perPage
+        );
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'OK',
+            'data' => $result['data'],
+            'meta' => $result['meta'],
+        ]);
     }
 }

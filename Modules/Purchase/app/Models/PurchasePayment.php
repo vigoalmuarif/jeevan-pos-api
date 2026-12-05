@@ -11,6 +11,7 @@ use Modules\Core\Traits\HasAudit;
 use Modules\Partner\Models\Supplier;
 use Modules\Purchase\Enums\DocumentStatus;
 use Modules\Purchase\Enums\PaymentMethod;
+use Modules\User\Models\User;
 
 /**
  * Pembayaran ke supplier. Satu pembayaran dapat dialokasikan ke satu atau beberapa faktur
@@ -59,5 +60,20 @@ class PurchasePayment extends BaseModel
         return $this->belongsToMany(PurchaseInvoice::class, 'purchase_payment_allocations')
             ->withPivot('amount')
             ->withTimestamps();
+    }
+
+    public function creator(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function updater(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'updated_by');
+    }
+
+    public function voider(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'voided_by');
     }
 }

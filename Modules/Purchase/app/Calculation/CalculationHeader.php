@@ -19,6 +19,8 @@ final readonly class CalculationHeader
         public string $discountValue = '0',
         public bool $isTaxInclusive = false,
         public bool $taxInCost = false,
+        public string $landedCostAmount = '0',
+        public string $landedCostAllocationMethod = 'value',
     ) {
     }
 }

@@ -57,6 +57,11 @@ Route::middleware([
             '/suppliers/{supplier}/edit',
             [SupplierController::class, 'edit']
         )->middleware('role_or_permission:owner|partner.supplier.update');
+
+        Route::get(
+            '/suppliers/{supplier}/products',
+            [SupplierController::class, 'products']
+        )->whereNumber('supplier')->middleware('role_or_permission:owner|partner.supplier.view');
         
         Route::patch(
             '/suppliers/{supplier}',

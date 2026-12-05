@@ -25,7 +25,16 @@ class Supplier extends BaseModel
        public function products(): BelongsToMany
        {
            return $this->belongsToMany(Product::class, 'product_supplier')
-               ->withPivot('merchant_id')
+               ->withPivot([
+                   'merchant_id',
+                   'supplier_sku',
+                   'contract_price',
+                   'last_purchase_price',
+                   'last_purchased_at',
+                   'min_order_qty',
+                   'lead_time_days',
+                   'is_preferred',
+               ])
                ->withTimestamps();
        }
 

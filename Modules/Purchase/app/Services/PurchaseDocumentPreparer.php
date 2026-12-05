@@ -83,9 +83,23 @@ class PurchaseDocumentPreparer
             );
         }
 
+        $landedCostAmount = $forReceipt
+            ? Numeric::string($header['landed_cost_amount'] ?? null)
+            : '0';
+        $landedCostMethod = $forReceipt
+            ? (string) ($header['landed_cost_allocation_method'] ?? 'value')
+            : 'value';
+
         // Seluruh perhitungan uang terjadi di SINI dan hanya di sini.
         $result = $this->calculator->calculate(
-            new CalculationHeader($headerType, $headerValue, $isInclusive, $settings->taxInCost),
+            new CalculationHeader(
+                $headerType,
+                $headerValue,
+                $isInclusive,
+                $settings->taxInCost,
+                $landedCostAmount,
+                $landedCostMethod,
+            ),
             $calcLines
         );
 
@@ -111,6 +125,9 @@ class PurchaseDocumentPreparer
             // Snapshot kebijakan saat dokumen dibuat: mengubah setting nanti tidak
             // mengubah HPP dokumen yang sudah ada.
             $headerAttributes['tax_in_cost'] = $settings->taxInCost;
+            $headerAttributes['landed_cost_amount'] = bcadd($landedCostAmount, '0', 4);
+            $headerAttributes['landed_cost_allocation_method'] = $landedCostMethod;
+            $headerAttributes['landed_cost_notes'] = $header['landed_cost_notes'] ?? null;
         }
 
         return new PreparedPurchaseDocument($headerAttributes, $items);

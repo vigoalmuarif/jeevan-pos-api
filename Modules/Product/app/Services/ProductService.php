@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Pagination\LengthAwarePaginator;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 use Illuminate\Support\Str;
@@ -44,7 +45,12 @@ class ProductService
 
     public function find(int $id): Product
     {
-        return $this->baseQuery($this->requireMerchant())->findOrFail($id);
+        $product = $this->baseQuery($this->requireMerchant())->findOrFail($id);
+        if (Schema::hasTable('product_modifier_groups')) {
+            $product->load(['modifierGroups.options']);
+        }
+
+        return $product;
     }
 
     public function create(array $data): Product
@@ -82,6 +88,7 @@ class ProductService
             $this->assertSharedUnitsMatch($variantRows, $sharedUnits);
             $this->storeProductUnitConversions($product, $sharedUnits, $merchantId);
 
+            $createdVariantIds = [];
             foreach ($variantRows as $index => $variantData) {
                 $variant = ProductVariant::query()->create([
                     'merchant_id' => $merchantId,
@@ -93,6 +100,7 @@ class ProductService
                     'created_by' => auth()->guard('merchant')->id(),
                     'updated_by' => auth()->guard('merchant')->id(),
                 ]);
+                $createdVariantIds[] = $variant->id;
 
                 $units = $this->variantUnitsWithSharedConversions($variantData, $sharedUnits);
                 $this->createVariantUnits($variant, $units, $merchantId);
@@ -100,6 +108,10 @@ class ProductService
             }
 
                 $this->storeImages($product, $data['images'] ?? [], $merchantId, $storedImagePaths);
+
+                if ($product->can_be_sold && ! empty($data['branch_overrides'])) {
+                    $this->assortmentService->applyProductBranchOverrides($createdVariantIds, $data['branch_overrides']);
+                }
 
                 return $this->find($product->id);
             });
@@ -287,7 +299,7 @@ class ProductService
 
     private function productAttributes(array $data): array
     {
-        $keys = ['type', 'name', 'description', 'brand_id', 'track_stock', 'can_be_sold', 'is_taxable', 'tax_rate', 'min_stock', 'weight', 'is_active'];
+        $keys = ['type', 'name', 'description', 'brand_id', 'track_stock', 'can_be_sold', 'can_be_purchased', 'is_taxable', 'tax_rate', 'min_stock', 'weight', 'is_active'];
         $attributes = array_intersect_key($data, array_flip($keys));
         if (($data['type'] ?? null) === 'service' && ! array_key_exists('track_stock', $data)) {
             $attributes['track_stock'] = false;

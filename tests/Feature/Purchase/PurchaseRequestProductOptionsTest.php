@@ -43,9 +43,9 @@ class PurchaseRequestProductOptionsTest extends TestCase
             ['id' => 2, 'merchant_id' => 1, 'name' => 'Cabang 2', 'is_active' => true],
         ]);
         DB::table('warehouses')->insert([
-            ['id' => 1, 'merchant_id' => 1, 'name' => 'Gudang Cabang 1', 'is_active' => true],
-            ['id' => 2, 'merchant_id' => 1, 'name' => 'Gudang Cabang 2', 'is_active' => true],
-            ['id' => 3, 'merchant_id' => 1, 'name' => 'Gudang Pusat Mandiri', 'is_active' => true],
+            ['id' => 1, 'merchant_id' => 1, 'name' => 'Gudang Cabang 1', 'type' => 'storage', 'is_active' => true],
+            ['id' => 2, 'merchant_id' => 1, 'name' => 'Gudang Cabang 2', 'type' => 'storage', 'is_active' => true],
+            ['id' => 3, 'merchant_id' => 1, 'name' => 'Gudang Pusat Mandiri', 'type' => 'distribution_center', 'is_active' => true],
         ]);
         DB::table('branch_warehouses')->insert([
             ['merchant_id' => 1, 'branch_id' => 1, 'warehouse_id' => 1, 'is_active' => true],
@@ -109,6 +109,21 @@ class PurchaseRequestProductOptionsTest extends TestCase
             'merchant_id' => 1, 'product_id' => 3, 'unit_id' => 1, 'conversion_value' => 1, 'is_base' => true,
         ]);
 
+        // Product 4: Menu Racikan / Resep (can_be_sold = true, can_be_purchased = false)
+        DB::table('products')->insert([
+            'id' => 4, 'merchant_id' => 1, 'name' => 'Es Kopi Susu Racikan', 'type' => 'product',
+            'track_stock' => true, 'is_active' => true, 'can_be_sold' => true, 'can_be_purchased' => false,
+        ]);
+        DB::table('product_variants')->insert([
+            'id' => 40, 'merchant_id' => 1, 'product_id' => 4, 'name' => 'Cup Regular', 'sku' => 'SKU-RESEP-1', 'is_active' => true,
+        ]);
+        DB::table('product_variant_units')->insert([
+            'merchant_id' => 1, 'product_variant_id' => 40, 'unit_id' => 1, 'cost' => 10000, 'is_active' => true,
+        ]);
+        DB::table('product_unit_conversions')->insert([
+            'merchant_id' => 1, 'product_id' => 4, 'unit_id' => 1, 'conversion_value' => 1, 'is_base' => true,
+        ]);
+
         // Stock in Warehouse 1:
         // Variant 10 (Jual 1): 25 pcs
         // Variant 30 (Bahan): 100 pcs
@@ -140,27 +155,120 @@ class PurchaseRequestProductOptionsTest extends TestCase
         $this->assertContains(30, $variantIds);
     }
 
-    public function test_warehouse_only_filters_by_linked_branch_assortment(): void
+    public function test_warehouse_only_returns_all_purchasable_products_in_default_branch_soft_mode(): void
     {
-        // Warehouse 1 is linked to Branch 1 in branch_warehouses.
-        // Branch 1 only has variant 20 active for sales.
+        // Default pr_product_scope = branch_soft: PR murni untuk gudang (branch_id = null)
+        // TIDAK boleh terkunci oleh assortment cabang, namun produk can_be_purchased = false (40) tetap dikecualikan.
         $options = $this->service->searchProductOptions([
             'warehouse_id' => 1,
         ]);
 
         $variantIds = collect($options)->pluck('product_variant_id')->all();
 
-        // Non-sales item 30 must be present
-        $this->assertContains(30, $variantIds);
-        // Branch 1 active sales item 20 must be present
+        $this->assertContains(10, $variantIds);
         $this->assertContains(20, $variantIds);
-        // Sales item 10 is NOT assigned to Branch 1, so it must NOT be present
-        $this->assertNotContains(10, $variantIds);
+        $this->assertContains(30, $variantIds);
+        $this->assertNotContains(40, $variantIds);
 
         // Check stock quantity
         $item30 = collect($options)->firstWhere('product_variant_id', 30);
         $this->assertEquals(100.0, $item30['on_hand_stock']);
         $this->assertFalse($item30['can_be_sold']);
+    }
+
+    public function test_branch_soft_include_unassigned_returns_out_of_catalog_products_with_flag(): void
+    {
+        $options = $this->service->searchProductOptions([
+            'warehouse_id' => 1,
+            'branch_id' => 1,
+            'include_unassigned' => true,
+        ]);
+
+        $variantIds = collect($options)->pluck('product_variant_id')->all();
+        $this->assertContains(10, $variantIds);
+        $this->assertContains(20, $variantIds);
+        $this->assertContains(30, $variantIds);
+        $this->assertNotContains(40, $variantIds);
+
+        $item10 = collect($options)->firstWhere('product_variant_id', 10);
+        $item20 = collect($options)->firstWhere('product_variant_id', 20);
+        $this->assertFalse($item10['is_in_branch_catalog']);
+        $this->assertTrue($item20['is_in_branch_catalog']);
+    }
+
+    public function test_all_scope_returns_all_products_prioritizing_branch_catalog(): void
+    {
+        $this->setScope('all');
+
+        $options = $this->service->searchProductOptions([
+            'warehouse_id' => 1,
+            'branch_id' => 1,
+        ]);
+
+        $variantIds = collect($options)->pluck('product_variant_id')->all();
+        $this->assertContains(10, $variantIds);
+        $this->assertContains(20, $variantIds);
+        $this->assertContains(30, $variantIds);
+        $this->assertNotContains(40, $variantIds);
+
+        // Produk di luar katalog (10) harus diurutkan setelah produk dalam katalog (20, 30)
+        $this->assertGreaterThan(array_search(20, $variantIds, true), array_search(10, $variantIds, true));
+    }
+
+    public function test_branch_strict_enforces_catalog_on_dropdown_and_prepare_items(): void
+    {
+        $this->setScope('branch_strict');
+
+        // Bahkan dengan include_unassigned=true, mode strict tetap menyembunyikan variant 10
+        $options = $this->service->searchProductOptions([
+            'warehouse_id' => 1,
+            'branch_id' => 1,
+            'include_unassigned' => true,
+        ]);
+        $variantIds = collect($options)->pluck('product_variant_id')->all();
+        $this->assertNotContains(10, $variantIds);
+        $this->assertContains(20, $variantIds);
+        $this->assertContains(30, $variantIds);
+
+        // prepareItems() juga wajib menolak variant 10 untuk branch 1
+        $this->expectException(\Modules\Purchase\Exceptions\PurchaseRuleException::class);
+        $reflection = new \ReflectionClass($this->service);
+        $method = $reflection->getMethod('prepareItems');
+        $method->setAccessible(true);
+        $method->invoke($this->service, [
+            ['product_variant_id' => 10, 'unit_id' => 1, 'unit_quantity' => 2],
+        ], 1, 1);
+    }
+
+    public function test_warehouse_type_scope_restricts_storage_but_allows_distribution_center(): void
+    {
+        $this->setScope('warehouse_type');
+
+        // Warehouse 1 = storage terhubung ke Branch 1 -> bahkan tanpa branch_id, dibatasi katalog Branch 1 + non-jual
+        $storageOptions = $this->service->searchProductOptions(['warehouse_id' => 1]);
+        $storageIds = collect($storageOptions)->pluck('product_variant_id')->all();
+        $this->assertNotContains(10, $storageIds);
+        $this->assertContains(20, $storageIds);
+        $this->assertContains(30, $storageIds);
+
+        // Warehouse 3 = distribution_center -> bebas semua produk purchasable
+        $dcOptions = $this->service->searchProductOptions(['warehouse_id' => 3]);
+        $dcIds = collect($dcOptions)->pluck('product_variant_id')->all();
+        $this->assertContains(10, $dcIds);
+        $this->assertContains(20, $dcIds);
+        $this->assertContains(30, $dcIds);
+        $this->assertNotContains(40, $dcIds);
+    }
+
+    private function setScope(string $scope): void
+    {
+        $this->merchant->update([
+            'metadata' => [
+                'inventory' => ['allow_negative_stock' => false],
+                'purchase' => ['request_enabled' => true, 'pr_product_scope' => $scope],
+            ],
+        ]);
+        MerchantContext::set($this->merchant->fresh());
     }
 
     public function test_returns_empty_when_warehouse_and_branch_are_mismatched(): void
@@ -264,7 +372,7 @@ class PurchaseRequestProductOptionsTest extends TestCase
             $table->id(); $table->unsignedBigInteger('merchant_id'); $table->string('name'); $table->string('code')->nullable(); $table->boolean('is_active'); $table->softDeletes();
         });
         Schema::create('warehouses', function (Blueprint $table) {
-            $table->id(); $table->unsignedBigInteger('merchant_id'); $table->string('name'); $table->string('code')->nullable(); $table->boolean('is_active'); $table->softDeletes();
+            $table->id(); $table->unsignedBigInteger('merchant_id'); $table->string('name'); $table->string('code')->nullable(); $table->string('type')->default('storage'); $table->boolean('is_active'); $table->softDeletes();
         });
         Schema::create('branch_warehouses', function (Blueprint $table) {
             $table->id(); $table->unsignedBigInteger('merchant_id'); $table->unsignedBigInteger('branch_id'); $table->unsignedBigInteger('warehouse_id'); $table->boolean('is_active');
@@ -273,7 +381,7 @@ class PurchaseRequestProductOptionsTest extends TestCase
             $table->id(); $table->unsignedBigInteger('merchant_id'); $table->string('name'); $table->string('code')->nullable(); $table->boolean('is_active'); $table->softDeletes();
         });
         Schema::create('products', function (Blueprint $table) {
-            $table->id(); $table->unsignedBigInteger('merchant_id'); $table->string('name'); $table->string('type')->default('product'); $table->boolean('track_stock')->default(true); $table->boolean('can_be_sold')->default(true); $table->boolean('is_active')->default(true); $table->softDeletes();
+            $table->id(); $table->unsignedBigInteger('merchant_id'); $table->string('name'); $table->string('type')->default('product'); $table->boolean('track_stock')->default(true); $table->boolean('can_be_sold')->default(true); $table->boolean('can_be_purchased')->default(true); $table->boolean('is_active')->default(true); $table->softDeletes();
         });
         Schema::create('product_variants', function (Blueprint $table) {
             $table->id(); $table->unsignedBigInteger('merchant_id'); $table->unsignedBigInteger('product_id'); $table->string('name')->nullable(); $table->string('sku'); $table->boolean('is_active')->default(true); $table->softDeletes();

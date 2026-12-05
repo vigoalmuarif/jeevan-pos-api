@@ -28,7 +28,11 @@ class PurchasePaymentResource extends JsonResource
             'status',
             'voided_at',
             'void_reason',
+            'created_by_name',
+            'updated_by_name',
+            'voided_by_name',
             'created_at',
+            'updated_at',
             'invoices_count',
             'allocations',
         ]);

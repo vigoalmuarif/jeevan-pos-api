@@ -19,6 +19,7 @@ class Product extends BaseModel
         return [
             'track_stock' => 'boolean',
             'can_be_sold' => 'boolean',
+            'can_be_purchased' => 'boolean',
             'is_taxable' => 'boolean',
             'tax_rate' => 'decimal:2',
             'min_stock' => 'decimal:4',
@@ -58,6 +59,15 @@ class Product extends BaseModel
     {
         return $this->belongsToMany(Supplier::class, 'product_supplier')
             ->withPivot('merchant_id')
+            ->withTimestamps();
+    }
+
+    public function modifierGroups(): BelongsToMany
+    {
+        return $this->belongsToMany(ModifierGroup::class, 'product_modifier_groups')
+            ->withPivot(['merchant_id', 'sort_order'])
+            ->orderByPivot('sort_order')
+            ->orderBy('modifier_groups.sort_order')
             ->withTimestamps();
     }
 }

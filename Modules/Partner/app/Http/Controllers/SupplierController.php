@@ -30,7 +30,7 @@ class SupplierController extends BaseController
     {
         return $this->success(
             new SupplierResource(
-                $supplier->load(['village', 'district', 'regency', 'province'])
+                $supplier->load(['village', 'district', 'regency', 'province'])->loadCount('products')
             )
         );
     }
@@ -39,9 +39,21 @@ class SupplierController extends BaseController
     {
         return $this->success(
             new SupplierResource(
-                $supplier->load(['region'])
+                $supplier->load(['region'])->loadCount('products')
             )
         );
+    }
+
+    public function products(Request $request, Supplier $supplier): JsonResponse
+    {
+        $result = $this->supplierService->getSupplierProducts($supplier, $request);
+
+        return response()->json([
+            'status' => 'success',
+            'message' => 'OK',
+            'data' => $result['data'],
+            'meta' => $result['meta'],
+        ]);
     }
 
     public function store(StoreSupplierRequest $request): JsonResponse

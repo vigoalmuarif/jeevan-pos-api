@@ -4,6 +4,9 @@ namespace Modules\Purchase\Http\Controllers;
 
 use Illuminate\Http\Request;
 use Illuminate\Routing\Controller;
+use Illuminate\Validation\Rule;
+use Modules\Core\Helpers\MerchantContext;
+use Modules\Purchase\Http\Requests\PurchasePaymentIndexRequest;
 use Modules\Purchase\Http\Requests\StorePurchasePaymentRequest;
 use Modules\Purchase\Http\Requests\VoidPurchaseDocumentRequest;
 use Modules\Purchase\Services\PurchasePaymentService;
@@ -16,7 +19,7 @@ class PurchasePaymentController extends Controller
     {
     }
 
-    public function index(Request $request)
+    public function index(PurchasePaymentIndexRequest $request)
     {
         return PurchasePaymentResource::collection($this->service->getPaginated($request));
     }
@@ -29,7 +32,13 @@ class PurchasePaymentController extends Controller
     /** Faktur yang masih dapat dibayar untuk satu supplier (bahan form pembayaran). */
     public function payableInvoices(Request $request)
     {
-        $supplierId = (int) $request->validate(['supplier_id' => ['required', 'integer']])['supplier_id'];
+        $supplierId = (int) $request->validate([
+            'supplier_id' => [
+                'required',
+                'integer',
+                Rule::exists('suppliers', 'id')->where('merchant_id', MerchantContext::id()),
+            ],
+        ])['supplier_id'];
 
         return PayablePurchaseInvoiceResource::collection($this->service->payableInvoices($supplierId));
     }
@@ -51,5 +60,12 @@ class PurchasePaymentController extends Controller
         $this->service->void($id, $request->validated('reason'));
 
         return new PurchasePaymentResource($this->service->findForCurrentMerchant($id));
+    }
+
+    public function pdf(Request $request, int $id, \Modules\Purchase\Services\PurchasePdfService $pdfs): \Illuminate\Http\Response
+    {
+        [$pdf, $filename] = $pdfs->purchasePayment($id);
+
+        return $pdfs->toResponse($pdf, $filename, $request->boolean('download'));
     }
 }

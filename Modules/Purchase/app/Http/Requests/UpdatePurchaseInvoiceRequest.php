@@ -22,6 +22,11 @@ class UpdatePurchaseInvoiceRequest extends FormRequest
         return [
             'branch_id' => ['nullable', 'integer', Rule::exists('branches', 'id')->where('merchant_id', MerchantContext::id())],
             'supplier_invoice_number' => ['required', 'string', 'max:50'],
+            'tax_invoice_number' => ['nullable', 'string', 'max:50'],
+            'tax_invoice_date' => ['nullable', 'date'],
+            'withholding_tax_type' => ['nullable', Rule::in(['pph_23', 'pph_21', 'pph_4_2', 'other'])],
+            'withholding_tax_rate' => ['nullable', 'numeric', 'between:0,100'],
+            'withholding_tax_amount' => ['nullable', 'numeric', 'min:0'],
             'invoice_date' => ['required', 'date'],
             'due_date' => ['nullable', 'date', 'after_or_equal:invoice_date'],
             'rounding_amount' => ['nullable', 'decimal:0,4'],

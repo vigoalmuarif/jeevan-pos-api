@@ -38,8 +38,9 @@ class PurchaseLineResolver
             ->where('is_active', true)
             ->whereHas('product', fn($query) => $query
                 ->where('is_active', true)
-                ->where('type', 'product')
-                ->where('track_stock', true))
+                ->whereIn('type', ['product', 'raw_material', 'semi_finished'])
+                ->where('track_stock', true)
+                ->where('can_be_purchased', true))
             ->with('product:id,tax_rate')
             ->get(['id', 'product_id'])
             ->keyBy('id');

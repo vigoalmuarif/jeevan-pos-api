@@ -19,8 +19,11 @@ final readonly class PurchaseSettings
         public bool $taxInCost,
         public bool $pricesIncludeTax,
         public bool $requestEnabled = false,
-        public bool $separateApprover = true,
+        public bool $separateApprover = false,
         public bool $requirePo = false,
+        public string $priceVarianceTolerancePercent = '5',
+        public bool $blockInvoiceOnVarianceExceeded = false,
+        public string $prProductScope = 'branch_soft',
     ) {
     }
 }

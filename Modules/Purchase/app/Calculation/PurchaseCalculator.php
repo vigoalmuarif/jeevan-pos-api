@@ -75,8 +75,8 @@ final class PurchaseCalculator
         $headerDiscount = $this->discount($header->discountType, $header->discountValue, $basis, 'Header');
         $allocations = $this->allocate($headerDiscount, array_column($prepared, 'afterItem'), $basis);
 
-        // ---- Tahap 3 & 4: pajak, normalisasi eksklusif, dan HPP per baris --------------
-        $calculated = [];
+        // ---- Tahap 3: pajak, normalisasi eksklusif, dan basis alokasi landed cost ------
+        $staged = [];
         $itemsSubtotal = $discountTotal = $taxTotal = $grandTotal = '0.0000';
 
         foreach ($lines as $i => $line) {
@@ -117,24 +117,15 @@ final class PurchaseCalculator
                 throw new PurchaseCalculationException("{$this->label($i)}: kuantitas satuan dasar bernilai nol setelah konversi.");
             }
 
-            // HPP: pajak hanya ikut biaya bila merchant tidak dapat mengkreditkan PPN masukan.
-            $costAmount = $header->taxInCost ? bcadd($subtotal, $tax, self::SCALE) : $subtotal;
-            // HPP per SATUAN DASAR inilah yang dikirim ke StockService (moving average).
-            // Dibatasi 4 desimal (skala kolom), sehingga unitCost x qty dapat berselisih
-            // sangat kecil dari costAmount; costAmount tetap nilai acuan dokumen.
-            $unitCost = $this->round(bcdiv($costAmount, $baseQty, self::WORK_SCALE));
-
-            $calculated[] = new CalculatedLine(
-                baseQuantity: $baseQty,
-                grossAmount: $grossEx,
-                discountAmount: $itemDiscountEx,
-                allocatedDiscountAmount: $allocEx,
-                taxAmount: $tax,
-                subtotal: $subtotal,
-                lineTotal: $lineTotal,
-                costAmount: $costAmount,
-                unitCost: $unitCost,
-            );
+            $staged[] = [
+                'baseQty' => $baseQty,
+                'grossEx' => $grossEx,
+                'itemDiscountEx' => $itemDiscountEx,
+                'allocEx' => $allocEx,
+                'tax' => $tax,
+                'subtotal' => $subtotal,
+                'lineTotal' => $lineTotal,
+            ];
 
             // Total header (eksklusif): itemsSubtotal = SUM(subtotal + alokasi) sehingga
             // grandTotal = itemsSubtotal - discountTotal + taxTotal selalu sama dengan SUM(lineTotal).
@@ -142,6 +133,60 @@ final class PurchaseCalculator
             $discountTotal = bcadd($discountTotal, $allocEx, self::SCALE);
             $taxTotal = bcadd($taxTotal, $tax, self::SCALE);
             $grandTotal = bcadd($grandTotal, $lineTotal, self::SCALE);
+        }
+
+        // ---- Tahap 4: alokasi Landed Cost (ongkir/bea masuk) & HPP per baris -----------
+        $landedCostTotal = $this->round($this->number($header->landedCostAmount, 'Header: landed cost'));
+        if (bccomp($landedCostTotal, '0', self::SCALE) < 0) {
+            throw new PurchaseCalculationException('Header: nilai landed cost tidak boleh negatif.');
+        }
+
+        $method = $header->landedCostAllocationMethod;
+        if (! in_array($method, ['value', 'quantity', 'equal'], true)) {
+            throw new PurchaseCalculationException('Header: metode alokasi landed cost harus value, quantity, atau equal.');
+        }
+
+        $landedBases = [];
+        $landedBasisSum = '0.0000';
+        foreach ($staged as $row) {
+            $b = match ($method) {
+                'quantity' => $row['baseQty'],
+                'equal' => '1.0000',
+                default => $row['subtotal'],
+            };
+            $landedBases[] = $b;
+            $landedBasisSum = bcadd($landedBasisSum, $b, self::SCALE);
+        }
+        if (bccomp($landedCostTotal, '0', self::SCALE) > 0 && bccomp($landedBasisSum, '0', self::SCALE) === 0) {
+            throw new PurchaseCalculationException(
+                'Header: biaya tambahan (landed cost) tidak dapat dialokasikan dengan metode nilai (value) ketika subtotal barang 0. Gunakan metode quantity atau equal.'
+            );
+        }
+        $landedAllocations = $this->allocate($landedCostTotal, $landedBases, $landedBasisSum);
+
+        $calculated = [];
+        foreach ($staged as $i => $row) {
+            $allocatedLanded = $landedAllocations[$i];
+            // HPP: pajak hanya ikut biaya bila merchant tidak dapat mengkreditkan PPN masukan,
+            // ditambah porsi alokasi landed cost (ongkir/bongkar muat/bea masuk).
+            $baseCostAmount = $header->taxInCost
+                ? bcadd($row['subtotal'], $row['tax'], self::SCALE)
+                : $row['subtotal'];
+            $costAmount = bcadd($baseCostAmount, $allocatedLanded, self::SCALE);
+            $unitCost = $this->round(bcdiv($costAmount, $row['baseQty'], self::WORK_SCALE));
+
+            $calculated[] = new CalculatedLine(
+                baseQuantity: $row['baseQty'],
+                grossAmount: $row['grossEx'],
+                discountAmount: $row['itemDiscountEx'],
+                allocatedDiscountAmount: $row['allocEx'],
+                taxAmount: $row['tax'],
+                subtotal: $row['subtotal'],
+                lineTotal: $row['lineTotal'],
+                costAmount: $costAmount,
+                unitCost: $unitCost,
+                allocatedLandedCost: $allocatedLanded,
+            );
         }
 
         return new CalculationResult($calculated, $itemsSubtotal, $discountTotal, $taxTotal, $grandTotal);

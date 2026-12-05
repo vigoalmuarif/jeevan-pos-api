@@ -24,7 +24,7 @@ class StorePurchasePaymentRequest extends FormRequest
         return [
             'supplier_id' => ['required', 'integer', Rule::exists('suppliers', 'id')->where('merchant_id', MerchantContext::id())],
             'payment_date' => ['required', 'date'],
-            'payment_method' => ['required', Rule::enum(PaymentMethod::class)],
+            'payment_method' => ['required', Rule::enum(PaymentMethod::class)->except([PaymentMethod::DebitNote])],
             'reference_number' => ['nullable', 'string', 'max:50'],
             'notes' => ['nullable', 'string', 'max:1000'],
             // Opsional: bila dikirim harus sama dengan jumlah alokasi (cegah salah ketik).

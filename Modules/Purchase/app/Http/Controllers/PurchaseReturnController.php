@@ -87,5 +87,12 @@ class PurchaseReturnController extends BaseController
             'Retur pembelian berhasil dibatalkan (void). Stok barang telah dikembalikan.'
         );
     }
+
+    public function pdf(Request $request, int $id, \Modules\Purchase\Services\PurchasePdfService $pdfs): \Illuminate\Http\Response
+    {
+        [$pdf, $filename] = $pdfs->purchaseReturn($id);
+
+        return $pdfs->toResponse($pdf, $filename, $request->boolean('download'));
+    }
 }
 

@@ -15,7 +15,7 @@ use Modules\Purchase\Support\PurchaseSettings;
  *   purchase.tax_in_cost        true = pajak ikut HPP (non-PKP), default false
  *   purchase.prices_include_tax true = harga satuan inklusif pajak, default false
  *   purchase.request_enabled    true = fitur Purchase Request aktif, default false
- *   purchase.separate_approver  true = penyetuju PR/PO tidak boleh pembuatnya, default true
+ *   purchase.separate_approver  true = penyetuju PR/PO tidak boleh pembuatnya, default false
  * Key yang belum diatur memakai DEFAULTS di bawah.
  *
  * Catatan: MerchantContext ber-cache (+- 1 jam). Perubahan setting baru terbaca setelah cache
@@ -27,17 +27,27 @@ use Modules\Purchase\Support\PurchaseSettings;
 class PurchaseSettingsResolver
 {
     /** Key setting => nilai default bila merchant belum mengatur. */
+    public const PR_PRODUCT_SCOPES = ['all', 'branch_soft', 'branch_strict', 'warehouse_type'];
+
     private const DEFAULTS = [
         'purchase.default_tax_rate' => '11',
         'purchase.tax_in_cost' => false,
         'purchase.prices_include_tax' => false,
         'purchase.request_enabled' => false,
-        'purchase.separate_approver' => true,
+        'purchase.separate_approver' => false,
         'purchase.require_po' => false,
+        'purchase.price_variance_tolerance_percent' => '5',
+        'purchase.block_invoice_on_variance_exceeded' => false,
+        'purchase.pr_product_scope' => 'branch_soft',
     ];
 
     public function get(): PurchaseSettings
     {
+        $rawScope = (string) $this->read('purchase.pr_product_scope');
+        $prProductScope = in_array($rawScope, self::PR_PRODUCT_SCOPES, true)
+            ? $rawScope
+            : self::DEFAULTS['purchase.pr_product_scope'];
+
         return new PurchaseSettings(
             defaultTaxRate: Numeric::string($this->read('purchase.default_tax_rate'), self::DEFAULTS['purchase.default_tax_rate']),
             taxInCost: $this->bool($this->read('purchase.tax_in_cost')),
@@ -45,6 +55,12 @@ class PurchaseSettingsResolver
             requestEnabled: $this->bool($this->read('purchase.request_enabled')),
             separateApprover: $this->bool($this->read('purchase.separate_approver')),
             requirePo: $this->bool($this->read('purchase.require_po')),
+            priceVarianceTolerancePercent: Numeric::string(
+                $this->read('purchase.price_variance_tolerance_percent'),
+                self::DEFAULTS['purchase.price_variance_tolerance_percent']
+            ),
+            blockInvoiceOnVarianceExceeded: $this->bool($this->read('purchase.block_invoice_on_variance_exceeded')),
+            prProductScope: $prProductScope,
         );
     }
 
